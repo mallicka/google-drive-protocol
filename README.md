@@ -1,12 +1,12 @@
 # Drive Sync Protocol
 
-Save a local-first browser app to the user's Google Drive. Each backup is a standalone ZIP with JSON and optional binary files. A small manifest tracks the current snapshot and up to ten revisions by default. No app server is required.
+Save a local-first browser app to the user's Google Drive. A ZIP stores the application state. Media is shared by hash across revisions, and the manifest tracks the ten most recent versions by default. No app server is required.
 
-**[Single HTML example](examples/index.html)** · [Wire format](PROTOCOL.md) · [Coding skill](SKILL.md) · [MIT license](LICENSE)
+**[Single HTML example](examples/index.html)** · [React example](examples/react.tsx) · [Wire format](PROTOCOL.md) · [Coding skill](SKILL.md) · [MIT license](LICENSE)
 
 ## Try it
 
-Run `npm ci` and `npm run demo` with Node 22.9 or newer. Open [the local build](http://localhost:5173/) or [the pinned CDN demo](http://localhost:5173/cdn). The same example file works independently on any authorized HTTP localhost or HTTPS origin.
+Run `npm ci` and `npm run demo` with Node 22.9 or newer. Open [the local build](http://localhost:5173/), [the pinned CDN demo](http://localhost:5173/cdn) or [the React demo](http://localhost:5173/react). The same example file works independently on any authorized HTTP localhost or HTTPS origin.
 
 Write a note and click **Download ZIP** to try the archive without signing in. Connecting creates or finds the app folder and reads history. Click **Back up** to upload. To test a second device, open the same origin in another browser profile, connect with the same Google account and client, and choose **Restore**. Use a disposable note first.
 
@@ -18,16 +18,60 @@ Write a note and click **Download ZIP** to try the archive without signing in. C
 
 ### Live smoke test
 
-Optionally set `GOOGLE_CLIENT_ID` in a git-ignored `.env.local` before starting the demo. The server prefills this public ID in the local pages. The distributed examples contain no ID. Open [the live check](http://localhost:5173/live) and approve the Google prompt. It uses the pinned CDN release, creates a randomly named test folder, uploads two small samples, checks duplicate skipping and restores both versions in memory. The folder is left for inspection. Only stage names and pass or fail codes are sent to the local development server.
+Optionally set `GOOGLE_CLIENT_ID` in a git-ignored `.env.local` before starting the demo. The server prefills this public ID in the local pages. The distributed examples contain no ID. Open [the live check](http://localhost:5173/live) and approve the Google prompt. It uses the pinned CDN release, creates a randomly named test folder, uploads two small samples, checks duplicate skipping, verifies media reuse and restores both versions in memory. The folder is left for inspection. Only stage names and pass or fail codes are sent to the local development server.
+
+On 2026-12-13, live Drive checks verified both current and historical restores on v0.1.1. The v0.2.0 check also verified that two revisions reused one media file and restored the expected sample bytes.
 
 ## Add to a single HTML page
 
-The classic script exposes `window.DriveSync`. ZIP, validation, and the worker are bundled. Supply your own synchronous validator for the app data. This example synchronizes one key containing a JSON object with a single text field.
+For a page that already saves JSON under `notes.v1`, add the script and one element. Change the app name and key to match your app. The button opens a dialog with connection settings, sync, backup, conflicts and a version history. Restores ask for confirmation.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.1.1/drive-sync.min.js"
-  integrity="sha384-Tk4pxl3E4u8+fZk8N0M8lk1j5jCXnowhcAPKLHvy3uw2RlBehKhC3VAvJcUoP4Pu"
+<script src="https://drive-sync-protocol.vercel.app/v0.2.0/drive-sync.min.js"
+  integrity="sha384-l+sMUmRTOtEZ4DAnYQ0v9DpzFhhHmOeP8QMDt5AtVG7oy8s4l26HsNSvKOcvhD5r"
   crossorigin="anonymous"></script>
+<drive-sync app-name="MyNotes" storage-key="notes.v1"></drive-sync>
+```
+
+Omit `client-id` to let users supply their own public Web client ID in the dialog. The component remembers a custom ID on this device per app. To provide a default, add `client-id="YOUR_ID.apps.googleusercontent.com"`. Set attributes before first opening the dialog.
+
+| Setting | Behavior |
+| --- | --- |
+| `storage-key` | One JSON key, with null for an absent value. The default accepts any JSON. |
+| `key-prefix` | Alternative to storage-key. Mirrors all matching keys as exact strings. Choose a dedicated namespace. |
+| `label`, `max-backups` | Change the trigger text or number of versions retained including the latest. |
+| `no-trigger` | Hide the built-in button and call `showModal()` or `close()` yourself. |
+| `.engine` | Assign an existing engine for strict schemas, IndexedDB, OPFS or custom adapters. This takes precedence over storage attributes. |
+
+Listen for `sync-complete` to reload your app state after a sync or restore. The event detail contains `action` and either `manifest` or the restored `entry`. Other events are `sync-status`, `sync-error`, and `sync-close`. The element uses a shadow root. Customize the trigger with `drive-sync::part(trigger)` or set `--drive-sync-color`.
+
+### React
+
+Use the optional `drive-sync-protocol/react` entry with React 18 or later. Keep a stable engine instance in your app. The wrapper uses the same native dialog and styles. React is never included in the CDN script. See the [complete React example](examples/react.tsx).
+
+```tsx
+import { useState } from 'react'
+import { DriveSyncModal } from 'drive-sync-protocol/react'
+import type { DriveSyncEngine } from 'drive-sync-protocol'
+
+export function BackupButton<T>({ engine, reload }: {
+  engine: DriveSyncEngine<T>
+  reload: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <button onClick={() => setOpen(true)}>Drive sync</button>
+    <DriveSyncModal engine={engine} isOpen={open}
+      onClose={() => setOpen(false)} onSyncComplete={reload} />
+  </>
+}
+```
+
+### Bring your own controls
+
+The same script exposes `window.DriveSync`. To build your own controls, use the following instead of the element after loading the script.
+
+```html
 <button id="backup">Connect and sync</button>
 <output id="result"></output>
 <script>
@@ -63,7 +107,7 @@ This minimal example stops on conflicts. The [full standalone page](examples/ind
 
 ## TypeScript package
 
-The npm package is built locally. Run `npm pack`, then install the resulting file in your app with `npm install /path/to/drive-sync-protocol-0.1.1.tgz`. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
+The npm package is built locally. Run `npm pack`, then install the resulting file in your app with `npm install /path/to/drive-sync-protocol-0.2.0.tgz`. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
 
 ```ts
 import { createDriveSync, createIndexedDBOpfsAdapter } from 'drive-sync-protocol'
@@ -102,10 +146,21 @@ Adjust the example to your app's actual store names, schema and dedicated media 
 
 Use JSON-compatible values and keys only. Encode Date, Blob, binary keys and other structured-clone types explicitly. Keep tokens, private preferences and sync metadata outside the selected data. Omitted storeNames includes every store. OPFS is opt-in and defaults to the media subdirectory. IndexedDB and OPFS cannot commit atomically together. The adapter attempts to restore previous media on failure. Pause edits during imports and keep a separate backup before migrations.
 
+### Deduplicated backups
+
+The SDK reads 1.0 and 2.0 manifests. A new folder stays on 1.0 for JSON alone. By default, the first commit with media upgrades the folder to 2.0. Update all devices before that commit. Older SDKs cannot read the new manifest. To keep all files inline in a new or existing 1.0 folder, choose `deduplicateBlobs: false`. This setting does not downgrade a 2.0 folder.
+
+For media backups the worker hashes each file. The SDK checks available files in the Drive `blobs` folder, uploads one copy of each missing hash, and records the mapping for each revision. A restore reuses matching local content and verifies downloaded files. `downloadSnapshot()` assembles a standalone ZIP including the media. Copying only the ZIP from the Drive folder will omit external files.
+
+The OPFS adapter transfers fresh buffers to workers. Custom adapters should keep the default copy behavior unless each export hands over fresh disposable buffers via `transferFiles: true`. For direct worker access, `new ArchiveWorkerClient()` exposes `hashFiles(files)`, `pack(dataJson, files)`, `unpack(zipBytes, zipChecksum)` and `terminate()`.
+
 ### Operations
 
 | Method | What it does |
 | --- | --- |
+| `setClientId(id)` | Switch client while idle, clearing the OAuth session and using separate sync metadata |
+| `isAuthenticated()` | Check the current session |
+| `subscribe(listener)` | Observe status including hashing, uploading and downloading. Returns an unsubscribe function |
 | `connect()` | Start authorization from a user action |
 | `sync()` | Compare against the last successful local and remote hashes, then upload, restore, skip or ask for conflict resolution |
 | `watch(onError)` | Sync now and on focus or reconnect to the network. Call the returned stop function on teardown. |
@@ -122,10 +177,10 @@ Use `folderName` for a custom dedicated folder or `folderId` for one already acc
 
 ### Limits and verification
 
-- Every snapshot is a complete, unencrypted ZIP. Drive sharing settings apply. SHA-256 verifies integrity. There is no end-to-end encryption, automatic merge or incremental media upload.
-- The in-memory ZIP limit is 256 MiB compressed and uncompressed, up to 10,000 entries. Memory use can exceed archive size. Large uploads use a Drive resumable session with one PUT. Interrupted sessions require a retry.
+- Snapshots and media are unencrypted. Drive sharing settings apply. SHA-256 verifies integrity. Conflicting edits require a decision.
+- The in-memory ZIP limit is 256 MiB compressed and uncompressed, up to 10,000 entries. External media is limited to 9,998 paths, 256 MiB per file, 1 GiB in aggregate, and a 16 MiB manifest. Standalone ZIP downloads still have the 256 MiB ZIP limit. Memory use can exceed archive size. Large uploads use a Drive resumable session with one PUT. Interrupted sessions require a retry.
 - The engine rechecks the manifest, uses a strong ETag when available and verifies the result. Cross-device writes are not atomic. Concurrent or interrupted writes can leave unreferenced archives. Review history on `ConcurrentWriteError`. Cleanup only trashes verified evicted files.
-- Run `npm test` for mocked Google API flows, data integrity and adapter tests. With the demo server running, open [browser tests](http://localhost:5173/test) or [the CDN tests](http://localhost:5173/test-cdn) for real IndexedDB, OPFS, localStorage and worker checks with simulated Drive responses.
+- Run `npm test` for mocked Google API flows, data integrity and adapter tests. With the demo server running, open [browser tests](http://localhost:5173/test), [component tests](http://localhost:5173/components) or [the CDN tests](http://localhost:5173/test-cdn) for real IndexedDB, OPFS, localStorage and worker checks with simulated Drive responses.
 - To reuse the coding skill, copy [SKILL.md](SKILL.md) into a `drive-sync-protocol/` directory in your agent's skills folder.
 
 ### Release

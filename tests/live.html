@@ -71,7 +71,8 @@
       <p>
         This creates one new folder with a random name in My Drive. It backs up
         two sample notes with a small binary file, checks duplicate detection,
-        and restores both versions into memory.
+        checks that both revisions share one media file, and restores both
+        versions into memory.
       </p>
       <p>
         Your own notes stay untouched. The test folder stays in Drive for
@@ -180,6 +181,12 @@
             report("update", "First backup verified. Writing version 2…");
             text = "two";
             const second = await engine.push();
+            const media = first.blobs?.["media/sample.bin"];
+            if (
+              !media ||
+              media.fileId !== second.blobs?.["media/sample.bin"]?.fileId
+            )
+              throw Error("The two backups did not share their media");
             if (second.rev !== 2 || second.history.length !== 2)
               throw Error("History check failed");
             previousId = first.latestSnapshotId;

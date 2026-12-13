@@ -1,0 +1,192 @@
+<!doctype html><meta charset="utf-8" /><title>Drive Sync controls</title>
+<script src="/dist/drive-sync.min.js"></script>
+<pre id="checks">Simulated Google API · disposable browser data</pre>
+<script type="module">
+  const out = document.getElementById("checks");
+  const check = (value, desc) => {
+    if (!value) throw Error(desc);
+    out.textContent += "\nPASS " + desc;
+  };
+  const key = "ui-" + crypto.randomUUID();
+  const savedId = "__drive_sync__:client:" + key;
+  const webId = "10001-example.apps.googleusercontent.com";
+  const meta =
+    "__drive_sync__:" + JSON.stringify([webId, key, "AppSync - " + key]);
+  const original = window.fetch;
+  const records = new Map();
+  let sequence = 0;
+  const fakeGoogle = {
+    accounts: {
+      oauth2: {
+        initTokenClient: (opts) => ({
+          requestAccessToken() {
+            opts.callback({ access_token: "disposable", expires_in: 3600 });
+          },
+        }),
+      },
+    },
+  };
+  window.google = fakeGoogle;
+  window.fetch = async (url, req) => {
+    const u = new URL(url);
+    const q = u.searchParams.get("q");
+    const id = u.pathname.split("/").pop();
+    if (q) {
+      const list = Array.from(records.values());
+      const files = q.includes("application/octet-stream")
+        ? list.filter((x) => x.mimeType === "application/octet-stream")
+        : q.includes("mimeType")
+          ? [{ id: q.includes("'blobs'") ? "media" : "root" }]
+          : list.filter((f) => f.name === "manifest.json");
+      return Response.json({ files });
+    }
+    if (req.method === "POST" || req.method === "PATCH") {
+      const boundary = req.headers.get("Content-Type").split("boundary=")[1];
+      const bytes = new Uint8Array(await req.body.arrayBuffer());
+      const raw = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+      const info = JSON.parse(raw.split("\r\n\r\n")[1].split("\r\n--")[0]);
+      const start = raw.indexOf("\r\n\r\n", raw.indexOf("\r\n--")) + 4;
+      const content = bytes.slice(start, raw.lastIndexOf("\r\n--" + boundary));
+      const item = {
+        ...info,
+        id: req.method === "PATCH" ? id : "f" + ++sequence,
+        content,
+        size: content.length,
+        sha256Checksum: await DriveSync.sha256Hex(content),
+      };
+      records.set(item.id, item);
+      return Response.json({
+        id: item.id,
+        sha256Checksum: item.sha256Checksum,
+      });
+    }
+    return new Response(records.get(id).content);
+  };
+  const add = () => {
+    const d = document.createElement("drive-sync");
+    d.setAttribute("app-name", key);
+    d.setAttribute("storage-key", key);
+    document.body.append(d);
+    return d;
+  };
+  let widget = add();
+  const part = (id) => widget.shadowRoot.getElementById(id);
+  const click = (id) => part(id).click();
+  const wait = async (fn) => {
+    for (let i = 0; i < 200; i++) {
+      if (fn()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw Error("Timed out. " + part("message").textContent);
+  };
+  try {
+    click("open");
+    check(
+      part("dialog").open && !part("setup").hidden,
+      "dialog opens without predefined client",
+    );
+    part("client").value = webId;
+    click("save");
+    check(widget.engine.clientId === webId, "save a custom public ID");
+    widget.remove();
+    widget = add();
+    click("open");
+    check(widget.engine.clientId === webId, "remember client ID after remount");
+    const events = [];
+    widget.addEventListener("sync-status", (e) => events.push(e.detail));
+    click("connect");
+    await wait(() => !part("backup").disabled && !part("signedin").hidden);
+    localStorage.setItem(key, '{"v":1}');
+    click("backup");
+    await wait(() => !part("backup").disabled);
+    check(
+      part("list").textContent.includes("Version 1") &&
+        events.includes("hashing"),
+      "status updates and first backup",
+    );
+    localStorage.setItem(key, '{"v":2}');
+    click("sync");
+    await wait(() => !part("sync").disabled);
+    check(part("list").children.length === 2, "two revisions in history");
+    part("list").lastChild.querySelector("button").click();
+    part("options").firstChild.click();
+    await wait(() => !part("backup").disabled);
+    check(
+      JSON.parse(localStorage.getItem(key)).v === 2,
+      "cancelled restore preserves edits",
+    );
+    part("list").lastChild.querySelector("button").click();
+    part("options").lastChild.click();
+    await wait(() => !part("backup").disabled);
+    check(
+      JSON.parse(localStorage.getItem(key)).v === 1,
+      "historical restore via UI",
+    );
+    click("sync");
+    await wait(() => !part("choice").hidden);
+    part("options").children[2].click();
+    await wait(() => !part("sync").disabled);
+    check(
+      JSON.parse(localStorage.getItem(key)).v === 2,
+      "resolve a conflict using Drive",
+    );
+    click("disconnect");
+    check(!widget.engine.isAuthenticated(), "disconnect clears the session");
+    click("close");
+    check(!part("dialog").open, "close dialog");
+    records.clear();
+    let note = "test",
+      restored;
+    const adapter = {
+      transferFiles: true,
+      async exportState() {
+        return {
+          data: note,
+          files: { a: new Uint8Array([8, 7]), b: new Uint8Array([8, 7]) },
+        };
+      },
+      async importState(payload) {
+        restored = payload;
+      },
+    };
+    const engine = DriveSync.createDriveSync({
+      appName: key,
+      clientId: webId,
+      adapter,
+      schema: { parse: (v) => v },
+      getAccessToken: async () => "test",
+    });
+    localStorage.removeItem(meta);
+    const first = await engine.push();
+    note = "second";
+    const second = await engine.push();
+    check(
+      first.blobs.a.fileId === second.blobs.b.fileId && records.size === 4,
+      "worker media transfer and cross-version deduplication",
+    );
+    await engine.pull(first.latestSnapshotId);
+    check(
+      restored.files.b[1] === 7 && restored.data === "test",
+      "v2 restore in a real worker",
+    );
+    const client = new DriveSync.ArchiveWorkerClient();
+    const input = new Uint8Array([4, 2]);
+    const { zipBytes, zipChecksum } = await client.pack('{"key":1}', {
+      audio: input,
+    });
+    const result = await client.unpack(zipBytes, zipChecksum);
+    check(
+      result.files.audio[1] === 2 && input.length === 2,
+      "standalone archive worker preserves caller buffers",
+    );
+    client.terminate();
+    out.textContent += "\nALL PASSED";
+  } catch (e) {
+    out.textContent += "\nFAILED " + e.stack;
+  } finally {
+    widget.remove();
+    window.fetch = original;
+    delete window.google;
+    for (const k of [key, meta, savedId]) localStorage.removeItem(k);
+  }
+</script>

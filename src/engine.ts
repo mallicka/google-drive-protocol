@@ -1,5 +1,9 @@
 import { GoogleBrowserAuth } from "./auth.js";
-import { DriveRestClient, ConcurrentWriteError } from "./drive-client.js";
+import {
+  DriveRestClient,
+  ConcurrentWriteError,
+  MAX_MANIFEST,
+} from "./drive-client.js";
 import { run } from "./jobs.js";
 import {
   DriveManifestSchema,
@@ -25,7 +29,8 @@ interface Base {
   fileId: string;
   folderId: string;
 }
-type Packed = { bytes: Uint8Array; checksum: string };
+import type { Packed } from "./archive.js";
+import { publishMedia, resolveMedia, orphanedMedia } from "./media.js";
 export class SyncConflictError extends Error {
   constructor(public context: ConflictContext) {
     super("Local and Drive versions differ. Choose which to keep.");
@@ -47,8 +52,11 @@ export class DriveSyncEngine<T> {
   private id: string;
   private memory: string | null = null;
   private busy = false;
+  private listeners = new Set<(s: SyncStatus) => void>();
+  private externalConnected = false;
   private state: SyncStatus = "idle";
   constructor(private config: DriveSyncConfig<T>) {
+    this.config = { ...config };
     this.limit = config.maxBackups ?? 10;
     if (
       !Number.isSafeInteger(this.limit) ||
@@ -77,15 +85,58 @@ export class DriveSyncEngine<T> {
     this.auth = new GoogleBrowserAuth(config.clientId);
     this.drive = new DriveRestClient(
       config.getAccessToken ?? (() => this.auth.getToken(false)),
-      () => this.auth.invalidate(),
+      () => {
+        this.auth.invalidate();
+        this.externalConnected = false;
+      },
     );
   }
   get status() {
     return this.state;
   }
+  get appName() {
+    return this.config.appName;
+  }
+  get clientId() {
+    return this.config.clientId;
+  }
+  get usesExternalAuth() {
+    return !!this.config.getAccessToken;
+  }
+  isAuthenticated() {
+    return this.usesExternalAuth
+      ? this.externalConnected
+      : this.auth.isAuthenticated();
+  }
+  setClientId(clientId: string) {
+    if (this.busy)
+      throw new Error("Wait for sync to finish before switching clients");
+    if (this.usesExternalAuth)
+      throw new Error("Client managed by the host app");
+    this.auth.signOut();
+    this.config.clientId = clientId.trim();
+    this.auth = new GoogleBrowserAuth(this.config.clientId);
+    this.metaKey =
+      "__drive_sync__:" +
+      JSON.stringify([
+        this.clientId,
+        this.appName,
+        this.config.folderId ?? this.folderName,
+      ]);
+    this.memory = null;
+    this.id = this.config.deviceId ?? crypto.randomUUID();
+    this.statusTo("idle");
+  }
+  subscribe(listener: (s: SyncStatus) => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
   private statusTo(status: SyncStatus) {
     this.state = status;
     this.config.onStatusChange?.(status);
+    for (const listener of this.listeners) listener(status);
   }
   private async getBase(): Promise<Base | null> {
     const { adapter, deviceId } = this.config;
@@ -140,11 +191,14 @@ export class DriveSyncEngine<T> {
   async connect() {
     await this.exclusive(async () => {
       this.statusTo("authenticating");
-      if (this.config.getAccessToken) await this.config.getAccessToken();
-      else await this.auth.getToken(true);
+      if (this.config.getAccessToken) {
+        await this.config.getAccessToken();
+        this.externalConnected = true;
+      } else await this.auth.getToken(true);
     }, false);
   }
   disconnect(revoke = false) {
+    this.externalConnected = false;
     this.auth.signOut(revoke);
     this.statusTo("idle");
   }
@@ -206,9 +260,32 @@ export class DriveSyncEngine<T> {
     const data = validate
       ? this.config.schema.parse(payload.data)
       : payload.data;
-    return run({ pack: { ...payload, data } }, this.config.useWorker);
+    this.statusTo("hashing");
+    return run(
+      {
+        pack: { ...payload, data },
+        deduplicate: this.config.deduplicateBlobs !== false,
+      },
+      this.config.useWorker,
+      this.config.adapter.transferFiles,
+    );
   }
-  private async download(entry: SnapshotHistoryEntry) {
+  private async portable(local: Packed) {
+    if (!Object.keys(local.hashes).length) return zipBlob(local.bytes);
+    const snapshot = await run(
+      { unpack: local.bytes, checksum: local.checksum, expected: local.hashes },
+      this.config.useWorker,
+    );
+    return zipBlob(
+      (
+        await run(
+          { pack: { ...snapshot, files: local.files } },
+          this.config.useWorker,
+        )
+      ).bytes,
+    );
+  }
+  private async download(entry: SnapshotHistoryEntry, local?: Packed) {
     const bytes = await this.drive.downloadBinary(
       entry.fileId,
       entry.sizeBytes,
@@ -216,18 +293,31 @@ export class DriveSyncEngine<T> {
     if (bytes.length !== entry.sizeBytes)
       throw new Error("Snapshot length mismatch");
     const snapshot = await run(
-      { unpack: bytes, checksum: entry.checksum },
+      {
+        unpack: bytes,
+        checksum: entry.checksum,
+        expected: Object.fromEntries(
+          Object.entries(entry.blobs ?? {}).map(([p, v]) => [p, v.hash]),
+        ),
+      },
       this.config.useWorker,
     );
-    return {
-      bytes,
-      payload: { ...snapshot, data: this.config.schema.parse(snapshot.data) },
-    };
+    const data = this.config.schema.parse(snapshot.data);
+    if (entry.blobs && Object.keys(entry.blobs).length)
+      snapshot.files = await resolveMedia(
+        this.drive,
+        entry.blobs,
+        local,
+        this.config.useWorker,
+      );
+    return { bytes, payload: { ...snapshot, data } };
   }
   async downloadSnapshot(fileId?: string) {
     const { manifest } = await this.fetchManifest();
     const entry = this.entry(manifest, fileId);
-    return zipBlob((await this.download(entry)).bytes);
+    const { bytes, payload } = await this.download(entry);
+    if (!entry.blobs || !Object.keys(entry.blobs).length) return zipBlob(bytes);
+    return zipBlob((await run({ pack: payload }, this.config.useWorker)).bytes);
   }
   private entry(manifest: DriveManifest, id?: string) {
     const entry = manifest.history.find(
@@ -239,15 +329,18 @@ export class DriveSyncEngine<T> {
   private async restore(
     remote: Remote,
     entry: SnapshotHistoryEntry,
-    before: string,
+    before: Packed,
     validate = true,
   ) {
     this.statusTo("downloading");
-    const { payload } = await this.download(entry);
+    const { payload } = await this.download(entry, before);
     await this.check(remote);
     // A slow download must not overwrite an edit made since it began.
-    const normalized = await run({ pack: payload }, this.config.useWorker);
-    if ((await this.pack(validate)).checksum !== before)
+    const normalized = await run(
+      { pack: payload, deduplicate: this.config.deduplicateBlobs !== false },
+      this.config.useWorker,
+    );
+    if ((await this.pack(validate)).checksum !== before.checksum)
       throw new ConcurrentWriteError(
         "Local data changed during download. Retry the restore.",
       );
@@ -269,7 +362,7 @@ export class DriveSyncEngine<T> {
       await this.restore(
         remote,
         this.entry(remote.manifest, targetSnapshotFileId),
-        (await this.pack(false)).checksum,
+        await this.pack(false),
         false,
       );
     });
@@ -281,6 +374,9 @@ export class DriveSyncEngine<T> {
       createdAt = new Date().toISOString();
     const fileName =
       "snapshot-" + createdAt.replace(/[:.]/g, "-") + "-rev" + rev + ".zip";
+    const blobs = await publishMedia(this.drive, folderId, local);
+    const v2 =
+      manifest.protocolVersion === "2.0" || Object.keys(blobs).length > 0;
     const uploaded = await this.drive.uploadFile({
       folderId,
       fileName,
@@ -298,10 +394,12 @@ export class DriveSyncEngine<T> {
       deviceId: this.id,
       checksum: local.checksum,
       sizeBytes: local.bytes.length,
+      ...(v2 ? { blobs } : {}),
     };
     const history = [head, ...manifest.history];
     const next = DriveManifestSchema.parse({
       ...manifest,
+      ...(v2 ? { protocolVersion: "2.0", blobs } : {}),
       rev,
       updatedAt: createdAt,
       deviceId: this.id,
@@ -309,7 +407,7 @@ export class DriveSyncEngine<T> {
       checksum: head.checksum,
       history: history.slice(0, this.limit),
     });
-    if (new TextEncoder().encode(JSON.stringify(next)).length > 1024 * 1024)
+    if (new TextEncoder().encode(JSON.stringify(next)).length > MAX_MANIFEST)
       throw new Error("Manifest too large");
     const etag = await this.check(remote);
     const saved = await this.drive.uploadFile({
@@ -334,9 +432,31 @@ export class DriveSyncEngine<T> {
         this.config.onCleanupError?.(e, old.fileId);
       }
     }
+    const orphans = orphanedMedia(next.history, history.slice(this.limit));
+    if (orphans.length) {
+      try {
+        const dir = await this.drive.findSubfolder(folderId, "blobs");
+        if (dir) {
+          await this.check(result);
+          for (const blob of orphans) {
+            try {
+              await this.drive.trashBlob(dir.id, blob);
+            } catch (err) {
+              this.config.onCleanupError?.(err, blob.fileId);
+            }
+          }
+        }
+      } catch (err) {
+        this.config.onCleanupError?.(err, folderId);
+      }
+    }
     return next;
   }
-  private reconcile(auto: boolean, force: boolean) {
+  private reconcile(
+    auto: boolean,
+    force: boolean,
+    dialog?: DriveSyncConfig<T>["onConflict"],
+  ) {
     return this.exclusive(async () => {
       this.statusTo("checking");
       const base = await this.getBase();
@@ -371,13 +491,13 @@ export class DriveSyncEngine<T> {
           localRev: base?.rev ?? 0,
           remoteManifest: structuredClone(manifest),
           downloadBoth: async () => ({
-            local: zipBlob(local.bytes),
+            local: await this.portable(local),
             remote: await this.downloadSnapshot(this.entry(manifest).fileId),
           }),
         };
         const choice = clean
           ? "use-remote"
-          : await this.config.onConflict?.(context);
+          : await (this.config.onConflict ?? dialog)?.(context);
         if (choice === "abort") return manifest;
         if (choice === "download-both") {
           const both = await context.downloadBoth();
@@ -391,7 +511,7 @@ export class DriveSyncEngine<T> {
           return manifest;
         }
         if (choice === "use-remote") {
-          await this.restore(remote, this.entry(manifest), local.checksum);
+          await this.restore(remote, this.entry(manifest), local);
           return manifest;
         }
         if (choice !== "use-local") throw new SyncConflictError(context);
@@ -401,11 +521,11 @@ export class DriveSyncEngine<T> {
       return this.commit(remote, local);
     });
   }
-  push(force = false) {
-    return this.reconcile(false, force);
+  push(force = false, dialog?: DriveSyncConfig<T>["onConflict"]) {
+    return this.reconcile(false, force, dialog);
   }
-  sync() {
-    return this.reconcile(true, false);
+  sync(dialog?: DriveSyncConfig<T>["onConflict"]) {
+    return this.reconcile(true, false, dialog);
   }
   /** Call after connect. Errors are reported to the caller without starting OAuth popups. */
   watch(onError: (error: unknown) => void) {

@@ -53,14 +53,15 @@ export async function sha256Hex(bytes: Uint8Array) {
     b.toString(16).padStart(2, "0"),
   ).join("");
 }
-export function packSnapshot<T>({
-  data,
-  files = {},
-  keys,
-}: SyncPayload<T>): Uint8Array {
+export function packSnapshot<T>(
+  { data, files = {}, keys }: SyncPayload<T>,
+  external?: Record<string, string>,
+): Uint8Array {
   const entries: Record<string, Uint8Array> = {
     "data.json": strToU8(canonical(data)),
   };
+  if (external && Object.keys(external).length)
+    entries["media.json"] = strToU8(canonical(external));
   if (keys && Object.keys(keys).length)
     entries["keys.json"] = strToU8(canonical(keys));
   for (const path of Object.keys(files).sort()) {
@@ -78,7 +79,10 @@ export function packSnapshot<T>({
   if (bytes.length > MAX_SIZE) throw new Error("ZIP exceeds size limit");
   return bytes;
 }
-export function unpackSnapshot<T = unknown>(bytes: Uint8Array): SyncPayload<T> {
+export function unpackSnapshot<T = unknown>(
+  bytes: Uint8Array,
+  expected?: Record<string, string>,
+): SyncPayload<T> {
   let size = 0;
   const seen = new Set<string>();
   if (bytes.length > MAX_SIZE) throw new Error("ZIP exceeds size limit");
@@ -91,7 +95,11 @@ export function unpackSnapshot<T = unknown>(bytes: Uint8Array): SyncPayload<T> {
       )
         throw new Error("Duplicate or oversized ZIP entries");
       seen.add(name);
-      if (name !== "data.json" && name !== "keys.json") {
+      if (
+        name !== "data.json" &&
+        name !== "keys.json" &&
+        name !== "media.json"
+      ) {
         if (!name.startsWith("files/")) throw new Error("Unexpected ZIP entry");
         safePath(name.slice(6));
       }
@@ -101,6 +109,16 @@ export function unpackSnapshot<T = unknown>(bytes: Uint8Array): SyncPayload<T> {
   if (!entries["data.json"]) throw new Error("Missing data.json");
   const decode = (v: Uint8Array) =>
     JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(v));
+  const external = entries["media.json"];
+  if (external || (expected && Object.keys(expected).length)) {
+    if (
+      !external ||
+      !expected ||
+      canonical(decode(external)) !== canonical(expected) ||
+      [...seen].some((k) => k.startsWith("files/"))
+    )
+      throw new Error("Snapshot media index mismatch");
+  }
   const files = Object.fromEntries(
     Object.entries(entries)
       .filter(([k]) => k.startsWith("files/"))
@@ -110,14 +128,71 @@ export function unpackSnapshot<T = unknown>(bytes: Uint8Array): SyncPayload<T> {
   if (entries["keys.json"]) result.keys = decode(entries["keys.json"]);
   return result;
 }
+type Files = Record<string, Uint8Array>;
+export type Hashes = Record<string, string>;
+export type Packed = {
+  bytes: Uint8Array;
+  checksum: string;
+  files: Files;
+  hashes: Hashes;
+};
 export type Job =
-  { pack: SyncPayload<unknown> } | { unpack: Uint8Array; checksum: string };
+  | { pack: SyncPayload<unknown>; deduplicate?: boolean }
+  | { unpack: Uint8Array; checksum: string; expected?: Hashes }
+  | { hashFiles: Files }
+  | { dataJson: string; inlineFiles?: Files }
+  | { zipBytes: Uint8Array; zipChecksum?: string };
+export async function hashFiles(files: Files) {
+  const hashes: Hashes = Object.create(null);
+  const paths = Object.keys(files).sort();
+  if (Object.values(files).reduce((n, b) => n + b.length, 0) > MAX_SIZE * 4)
+    throw new Error("Media exceeds 1 GiB");
+  if (paths.length > 9998) throw new Error("Too many media files");
+  for (const path of paths) {
+    if (
+      safePath(path) === "__proto__" ||
+      !(files[path] instanceof Uint8Array) ||
+      files[path].length > MAX_SIZE
+    )
+      throw new Error("Invalid media file");
+    hashes[path] = await sha256Hex(files[path]);
+  }
+  return hashes;
+}
 export async function processJob(job: Job) {
+  if ("hashFiles" in job) return hashFiles(job.hashFiles);
+  if ("dataJson" in job) {
+    const zipBytes = packSnapshot({
+      data: JSON.parse(job.dataJson),
+      files: job.inlineFiles,
+    });
+    return { zipBytes, zipChecksum: await sha256Hex(zipBytes) };
+  }
+  if ("zipBytes" in job) {
+    if (job.zipChecksum && (await sha256Hex(job.zipBytes)) !== job.zipChecksum)
+      throw Error("Snapshot checksum mismatch");
+    const { data, files, keys } = unpackSnapshot(job.zipBytes);
+    return { dataJson: canonical(data), files, keys };
+  }
   if ("pack" in job) {
-    const bytes = packSnapshot(job.pack);
-    return { bytes, checksum: await sha256Hex(bytes) };
+    const files = job.deduplicate ? (job.pack.files ?? {}) : {};
+    const hashes = await hashFiles(files);
+    const bytes = packSnapshot(
+      job.deduplicate ? { ...job.pack, files: {} } : job.pack,
+      hashes,
+    );
+    return { bytes, checksum: await sha256Hex(bytes), files, hashes };
   }
   if ((await sha256Hex(job.unpack)) !== job.checksum)
     throw new Error("Snapshot checksum mismatch");
-  return unpackSnapshot(job.unpack);
+  return unpackSnapshot(job.unpack, job.expected);
+}
+export function buffers(files: Files = {}) {
+  return [
+    ...new Set(
+      Object.values(files)
+        .map((v) => v.buffer)
+        .filter((b): b is ArrayBuffer => b instanceof ArrayBuffer),
+    ),
+  ];
 }

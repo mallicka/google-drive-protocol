@@ -99,6 +99,7 @@ export function createIndexedDBOpfsAdapter<T extends Dump = Dump>(
     return dir;
   }
   return {
+    transferFiles: true,
     async exportState() {
       const db = await open(options);
       const data: Dump = Object.create(null),

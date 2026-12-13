@@ -12,6 +12,7 @@ import {
   DriveRestClient,
   DRIVE_FILE_SCOPE,
   sha256Hex,
+  unpackSnapshot,
 } from "../dist/index.js";
 
 // Exercise the real REST transport at its fetch boundary, including multipart binary bodies.
@@ -30,15 +31,24 @@ function setup(t) {
       const id = url.pathname.split("/").at(-1);
       const file = files.get(id);
       if (url.searchParams.has("q")) {
-        const folder = url.searchParams.get("q").includes("mimeType");
+        const q = url.searchParams.get("q");
+        const folder = q.includes("application/vnd.google-apps.folder");
+        const media = q.includes("application/octet-stream");
+        const parent = q.match(/'([a-z0-9]+)' in parents/i)?.[1];
         return json({
           files: [...files.values()]
             .filter(
               (f) =>
                 !f.trashed &&
+                (!parent || f.parents?.includes(parent)) &&
                 (folder
-                  ? f.mimeType.endsWith("folder")
-                  : f.name === "manifest.json"),
+                  ? f.mimeType.endsWith("folder") &&
+                    (q.includes("'blobs'")
+                      ? f.name === "blobs"
+                      : f.name !== "blobs")
+                  : media
+                    ? f.mimeType === "application/octet-stream"
+                    : f.name === "manifest.json"),
             )
             .map(({ content, ...f }) => f),
         });
@@ -76,6 +86,7 @@ function setup(t) {
           content,
           id: file?.id ?? "id" + ++count,
           version: String(Number(file?.version ?? 0) + 1),
+          size: String(content.length),
           sha256Checksum: await sha256Hex(content),
         };
         files.set(item.id, item);
@@ -94,6 +105,8 @@ function setup(t) {
         return json({});
       }
       if (url.searchParams.get("alt") === "media") {
+        if (file.mimeType === "application/octet-stream")
+          drive.reads = (drive.reads ?? 0) + 1;
         if (file.mimeType === "application/zip") drive.onDownload?.();
         return new Response(file.content, {
           headers: { etag: '"' + file.version + '"' },
@@ -352,4 +365,149 @@ test("a manifest content edit during pull still blocks import", async (t) => {
   a.state.text = "leave untouched";
   await assert.rejects(a.engine.pull(), ConcurrentWriteError);
   assert.equal(a.state.text, "leave untouched");
+});
+
+const mediaFile = (n) => new Uint8Array([n, 0, 255]);
+function mediaDevice(options = {}) {
+  const state = {
+    text: "one",
+    files: { "a.wav": mediaFile(1), "folder/b.wav": mediaFile(1) },
+  };
+  const { engine } = device({
+    ...options,
+    adapter: {
+      async exportState() {
+        return { data: { text: state.text }, files: state.files };
+      },
+      async importState({ data, files }) {
+        state.text = data.text;
+        state.files = files;
+      },
+    },
+  });
+  return { engine, state };
+}
+const mediaFiles = (d) =>
+  [...d.files.values()].filter(
+    (f) => f.mimeType === "application/octet-stream",
+  );
+test("v2 uploads each unique blob once, reuses paths, skips identical backups and exports portable ZIPs", async (t) => {
+  const d = setup(t),
+    statuses = [],
+    a = mediaDevice({ onStatusChange: (s) => statuses.push(s) });
+  const first = await a.engine.push();
+  assert.equal(first.protocolVersion, "2.0");
+  assert.equal(mediaFiles(d).length, 1);
+  assert.equal(first.blobs["a.wav"].fileId, first.blobs["folder/b.wav"].fileId);
+  assert.equal(first.blobs["a.wav"].hash, await sha256Hex(mediaFile(1)));
+  assert.ok(statuses.includes("hashing"));
+  const original = d.files.get(first.latestSnapshotId);
+  assert.equal(original.content.includes(Buffer.from("files/")), false);
+  assert.equal((await a.engine.push()).rev, 1);
+  a.state.text = "review";
+  await a.engine.push();
+  a.state.files = { "renamed.wav": mediaFile(1) };
+  const renamed = await a.engine.push();
+  assert.equal(renamed.rev, 3);
+  assert.equal(mediaFiles(d).length, 1);
+  a.state.files["renamed.wav"] = mediaFile(2);
+  const changed = await a.engine.push();
+  assert.notEqual(renamed.checksum, changed.checksum);
+  assert.equal(mediaFiles(d).length, 2);
+  const b = mediaDevice();
+  b.state.files = {};
+  await b.engine.pull(first.latestSnapshotId);
+  assert.equal(d.reads, 1);
+  assert.deepEqual(b.state.files["folder/b.wav"], mediaFile(1));
+  await b.engine.pull(renamed.latestSnapshotId);
+  assert.deepEqual(b.state.files, { "renamed.wav": mediaFile(1) });
+  assert.equal(d.reads, 1);
+  await b.engine.pull();
+  assert.deepEqual(b.state.files, a.state.files);
+  assert.equal(d.reads, 2);
+  const blob = await b.engine.downloadSnapshot();
+  assert.deepEqual(
+    unpackSnapshot(new Uint8Array(await blob.arrayBuffer())).files,
+    b.state.files,
+  );
+});
+test("v2 restores verify hashes and media index before import", async (t) => {
+  const d = setup(t),
+    a = mediaDevice();
+  const m = await a.engine.push();
+  a.state.files = {};
+  a.state.text = "untouched";
+  const f = mediaFiles(d)[0];
+  f.content[0] ^= 1;
+  await assert.rejects(a.engine.pull(), /Media checksum/);
+  assert.equal(a.state.text, "untouched");
+  f.content[0] ^= 1;
+  const bad = structuredClone(m);
+  bad.blobs["a.wav"].hash = bad.history[0].blobs["a.wav"].hash = "f".repeat(64);
+  d.head.content = Buffer.from(JSON.stringify(bad));
+  await assert.rejects(a.engine.pull(), /index mismatch/);
+  assert.equal(a.state.text, "untouched");
+  assert.throws(() => DriveManifestSchema.parse({ ...m, blobs: {} }));
+  assert.throws(() =>
+    DriveManifestSchema.parse({ ...m, blobs: { "../bad": m.blobs["a.wav"] } }),
+  );
+});
+test("v2 retains media while any snapshot references it and trashes only owned orphans", async (t) => {
+  const d = setup(t),
+    a = mediaDevice({ maxBackups: 2 });
+  await a.engine.push();
+  a.state.text = "two";
+  await a.engine.push();
+  a.state.files = { c: mediaFile(2) };
+  await a.engine.push();
+  const [first, second] = mediaFiles(d);
+  assert.ok(!first.trashed);
+  a.state.files = {};
+  await a.engine.push();
+  assert.equal(first.trashed, true);
+  assert.ok(!second.trashed);
+  second.appProperties = {};
+  a.state.text = "final";
+  await a.engine.push();
+  assert.ok(!second.trashed);
+});
+test("v1 history survives upgrade and dedup opt-out keeps inline restores", async (t) => {
+  setup(t);
+  const old = mediaDevice({ deduplicateBlobs: false });
+  const first = await old.engine.push();
+  assert.equal(first.protocolVersion, "1.0");
+  const a = mediaDevice();
+  await a.engine.pull();
+  assert.equal((await a.engine.sync()).rev, 1);
+  a.state.files = { z: mediaFile(9) };
+  assert.equal((await a.engine.push()).protocolVersion, "2.0");
+  await a.engine.pull(first.latestSnapshotId);
+  assert.deepEqual(a.state.files, old.state.files);
+  await old.engine.pull();
+  assert.deepEqual(old.state.files, { z: mediaFile(9) });
+});
+test("failed pushes reuse uploaded media and media conflicts download both complete copies", async (t) => {
+  const d = setup(t),
+    a = mediaDevice();
+  d.fail = true;
+  await assert.rejects(a.engine.push(), /500/);
+  d.fail = false;
+  await a.engine.push();
+  assert.equal(mediaFiles(d).length, 1);
+  const b = mediaDevice();
+  b.state.files = { only: mediaFile(3) };
+  let copies;
+  await b.engine.sync(async (c) => {
+    copies = await c.downloadBoth();
+    return "abort";
+  });
+  for (const [key, app] of [
+    ["local", b],
+    ["remote", a],
+  ]) {
+    assert.deepEqual(
+      unpackSnapshot(new Uint8Array(await copies[key].arrayBuffer())).files,
+      app.state.files,
+    );
+  }
 });

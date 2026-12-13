@@ -1,9 +1,12 @@
+import { build } from "esbuild";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 const files = {
   "/": "examples/index.html",
   "/dist/drive-sync.min.js": "dist/drive-sync.min.js",
   "/live": "tests/live.html",
+  "/react": "examples/react.html",
+  "/components": "tests/components.html",
   "/test": "tests/browser.html",
   "/cdn": "examples/index.html",
   "/test-cdn": "tests/browser.html",
@@ -31,6 +34,27 @@ createServer(async (req, res) => {
     res.writeHead(204).end();
     return;
   }
+  if (req.url === "/react.js") {
+    try {
+      const result = await build({
+        entryPoints: ["examples/react.tsx"],
+        bundle: true,
+        write: false,
+        jsx: "automatic",
+        platform: "browser",
+        define: { "process.env.NODE_ENV": '"production"' },
+      });
+      res
+        .writeHead(200, {
+          "Content-Type": "text/javascript",
+          "Cache-Control": "no-store",
+        })
+        .end(result.outputFiles[0].contents);
+    } catch {
+      res.writeHead(500).end();
+    }
+    return;
+  }
   const file = Object.hasOwn(files, req.url) && files[req.url];
   if (!file) {
     res.writeHead(404).end();
@@ -56,6 +80,7 @@ createServer(async (req, res) => {
     ) {
       body = body
         .toString()
+        .replace('client-id=""', 'client-id="' + clientId + '"')
         .replace('id="client"', 'id="client" value="' + clientId + '"');
     }
     res.writeHead(200, {

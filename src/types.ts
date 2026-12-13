@@ -1,7 +1,30 @@
 import * as z from "zod/mini";
+import { canonical, safePath, MAX_SIZE } from "./archive.js";
 const id = z.string().check(z.regex(/^[a-zA-Z0-9_-]+$/));
 const digest = z.string().check(z.regex(/^[a-f0-9]{64}$/));
 const name = z.string().check(z.minLength(1));
+export type BlobEntry = { hash: string; fileId: string; sizeBytes: number };
+export type BlobIndex = Record<string, BlobEntry>;
+const blob = z.object({
+  hash: digest,
+  fileId: id,
+  sizeBytes: z.int().check(z.nonnegative(), z.maximum(MAX_SIZE)),
+});
+export const BlobEntrySchema: Schema<BlobEntry> = blob;
+const index = z
+  .record(
+    z.string().check(
+      z.refine((path) => {
+        try {
+          return safePath(path) !== "__proto__";
+        } catch {
+          return false;
+        }
+      }),
+    ),
+    blob,
+  )
+  .check(z.refine((map) => Object.keys(map).length <= 9998));
 const entry = z.object({
   fileId: id,
   fileName: name,
@@ -10,6 +33,7 @@ const entry = z.object({
   deviceId: name,
   checksum: digest,
   sizeBytes: z.int().check(z.positive()),
+  blobs: z.optional(index),
 });
 export interface SnapshotHistoryEntry {
   fileId: string;
@@ -19,9 +43,11 @@ export interface SnapshotHistoryEntry {
   deviceId: string;
   checksum: string;
   sizeBytes: number;
+  blobs?: BlobIndex;
 }
 export interface DriveManifest {
-  protocolVersion: "1.0";
+  protocolVersion: "1.0" | "2.0";
+  blobs?: BlobIndex;
   appName: string;
   rev: number;
   updatedAt: string;
@@ -36,7 +62,8 @@ export interface Schema<T> {
 export const SnapshotHistoryEntrySchema: Schema<SnapshotHistoryEntry> = entry;
 export const DriveManifestSchema: Schema<DriveManifest> = z
   .object({
-    protocolVersion: z.literal("1.0"),
+    protocolVersion: z.enum(["1.0", "2.0"]),
+    blobs: z.optional(index),
     appName: name,
     rev: z.int().check(z.nonnegative()),
     updatedAt: z.iso.datetime(),
@@ -48,6 +75,16 @@ export const DriveManifestSchema: Schema<DriveManifest> = z
   .check(
     z.refine((m) => {
       const [head] = m.history;
+      if (
+        m.protocolVersion === "1.0" &&
+        (m.blobs || m.history.some((e) => e.blobs))
+      )
+        return false;
+      if (
+        m.protocolVersion === "2.0" &&
+        (!m.blobs || canonical(m.blobs) !== canonical(head?.blobs ?? {}))
+      )
+        return false;
       if (!head)
         return (
           m.rev === 0 && m.latestSnapshotId === null && m.checksum === null
@@ -71,6 +108,8 @@ export interface SyncPayload<T> {
   keys?: Record<string, unknown[]>;
 }
 export interface StorageAdapter<T> {
+  /** True only if every export hands ownership of fresh media buffers to the SDK. */
+  transferFiles?: boolean;
   exportState(): Promise<SyncPayload<T>>;
   importState(payload: SyncPayload<T>): Promise<void>;
   getMeta?(key: string): Promise<string | null>;
@@ -82,6 +121,7 @@ export type SyncStatus =
   | "idle"
   | "authenticating"
   | "checking"
+  | "hashing"
   | "uploading"
   | "downloading"
   | "conflict"
@@ -102,6 +142,7 @@ export interface DriveSyncConfig<T> {
   maxBackups?: number;
   deviceId?: string;
   useWorker?: boolean;
+  deduplicateBlobs?: boolean;
   onConflict?: (
     context: ConflictContext,
   ) => ConflictResolution | Promise<ConflictResolution>;

@@ -72,3 +72,10 @@ console.log(
   code.length,
   "bytes. SRI = sha384-" + createHash("sha384").update(code).digest("base64"),
 );
+await build({
+  ...options,
+  format: "esm",
+  entryPoints: ["src/react.ts"],
+  external: ["react", "./index.js"],
+  outfile: "dist/react.js",
+});

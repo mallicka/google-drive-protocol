@@ -13,7 +13,7 @@ Local-first apps (`IndexedDB`, `OPFS`, `localStorage`) offer instant performance
 `drive-sync-protocol` solves this by treating a dedicated folder in the user's personal Google Drive (`AppSync - <AppName>`) as a versioned, content-addressed snapshot store:
 
 - **Zero Backend Required**: Pure client-side Google Identity Services (GIS) OAuth 2.0 + Google Drive v3 REST API.
-- **No Expensive Google Security Audits**: Uses the restricted `https://googleapis.com` scope, which only grants access to files and folders created by your app.
+- **Limited Drive access**. The SDK requests `https://www.googleapis.com/auth/drive.file` for files created or opened through your app.
 - **Bring Your Own Client ID**: Ship a default OAuth Client ID *and* let power users paste their own Google Cloud Client ID in settings so your app works forever independently.
 - **Non-Blocking Web Worker Pipeline**: Runs `fflate` ZIP compression and `SHA-256` hashing off the main thread so large media decks never stall your UI.
 - **Content-Addressed Blob Deduplication (`/blobs/<sha256>`)**: Binary media files (audio, images, attachments) are hashed and uploaded once. Incremental syncs only zip and upload lightweight JSON changes.
@@ -24,10 +24,10 @@ Local-first apps (`IndexedDB`, `OPFS`, `localStorage`) offer instant performance
 ## Installation
 
 ```bash
-npm install drive-sync-protocol zod fflate
+npm install /path/to/drive-sync-protocol-0.2.0.tgz zod
 ```
 
-*(If using the drop-in `<DriveSyncModal />` component, `react` and `react-dom` are peer dependencies.)*
+Run `npm pack` in this repository to build the tarball. For the optional modal, use React 18 or newer. See the [HTML and React integration guide](README.md).
 
 ---
 
@@ -37,37 +37,30 @@ npm install drive-sync-protocol zod fflate
 import React, { useState } from 'react';
 import {
   DriveSyncEngine,
-  DriveSyncModal,
   createIndexedDBOpfsAdapter,
 } from 'drive-sync-protocol';
+import { DriveSyncModal } from 'drive-sync-protocol/react';
 import { z } from 'zod';
 
 // 1. Define a strict Zod schema to validate synced JSON state
-const AppSchema = z.object({
-  decks: z.array(z.record(z.unknown())),
-  cards: z.array(z.record(z.unknown())),
+const AppSchema = z.strictObject({
+  decks: z.array(z.record(z.string(), z.unknown())),
+  cards: z.array(z.record(z.string(), z.unknown())),
 });
 
 // 2. Initialize the sync engine
 export const syncEngine = new DriveSyncEngine({
   appName: 'Kardex',
-  clientId:
-    localStorage.getItem('drive_sync_custom_client_id_Kardex') ||
-    import.meta.env.VITE_GOOGLE_CLIENT_ID ||
-    '',
+  clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID || '',
   schema: AppSchema,
-  adapter: createIndexedDBOpfsAdapter({
+  adapter: createIndexedDBOpfsAdapter<z.infer<typeof AppSchema>>({
     dbName: 'kardex',
-    includeOpfs: true, // Automatically syncs binary files from OPFS
+    storeNames: ['decks', 'cards'],
+    includeOpfs: true, // Syncs files from the dedicated media directory
   }),
   deduplicateBlobs: true,
   maxBackups: 10,
-  onConflict: async ({ localRev, remoteManifest }) => {
-    const keepCloud = window.confirm(
-      `Cloud backup (Rev #${remoteManifest.rev}) is newer than local (Rev #${localRev}). Overwrite local data?`
-    );
-    return keepCloud ? 'use-remote' : 'use-local';
-  },
+  // The dialog handles conflicts and asks before replacing local data.
 });
 
 // 3. Render the drop-in Sync Modal
@@ -105,7 +98,7 @@ const adapter = createIndexedDBOpfsAdapter({
   dbName: 'my-app-db',
   storeNames: ['notes', 'settings'], // Optional: defaults to all stores
   includeOpfs: true,
-  opfsSubdir: 'media', // Optional: defaults to OPFS root
+  opfsSubdir: 'media', // Optional: defaults to the media directory
 });
 ```
 
@@ -151,9 +144,9 @@ My Drive/
 
 ### How Deduplication Works
 1. **Hash**: On `push()`, the Web Worker computes the `SHA-256` digest of every local binary file.
-2. **Diff**: Hashes already present in `manifest.json` or retained snapshot history are skipped.
+2. **Diff**: Files verified in the Drive blobs directory are reused.
 3. **Upload**: Only new binary blobs are uploaded to `/blobs/<sha256>`, while `data.json` is zipped and uploaded as a lightweight `snapshot-*.zip`.
-4. **Garbage Collect**: Snapshots older than `maxBackups` are deleted along with any `/blobs/<sha256>` files no longer referenced by any active or historical snapshot.
+4. **Garbage Collect**: Verified snapshots older than `maxBackups` are moved to trash along with any `/blobs/<sha256>` files no longer referenced by any active or historical snapshot.
 
 ---
 
@@ -162,7 +155,7 @@ My Drive/
 To use `drive-sync-protocol`—either as a **developer** deploying an app or as an **end user** supplying your own Client ID—create a free Google Cloud OAuth 2.0 Web Client ID:
 
 ### Step 1: Create a Google Cloud Project
-1. Go to the [Google Cloud Console](https://google.com).
+1. Go to the [Google Cloud Console](https://console.cloud.google.com/).
 2. Click the **Project Dropdown** in the top navigation bar and select **New Project**.
 3. Give it a name (e.g., `My Local App Sync`) and click **Create**.
 
@@ -194,9 +187,9 @@ To use `drive-sync-protocol`—either as a **developer** deploying an app or as 
 6. Click **Create**.
 
 ### Step 5: Copy Your Client ID
-Copy the generated **Client ID** (it looks like `https://googleusercontent.com`).
+Copy the generated **Client ID** (it ends in `.apps.googleusercontent.com`).
 - **Developers**: Set it as `VITE_GOOGLE_CLIENT_ID` (or pass it into `new DriveSyncEngine({ clientId })`).
-- **End Users**: Open the app's **Cloud Sync → Custom Client ID** settings, paste your Client ID, and click **Save**.
+- **End Users**: Open the app's **Drive sync → Client settings** settings, paste your Client ID, and click **Save**.
 
 ---
 

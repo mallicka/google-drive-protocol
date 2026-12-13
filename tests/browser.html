@@ -73,6 +73,7 @@
     };
     const engine = api.createDriveSync({
       appName: name,
+      deduplicateBlobs: false,
       clientId: "test",
       adapter,
       getAccessToken: async () => "test",

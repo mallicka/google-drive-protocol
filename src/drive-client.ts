@@ -1,6 +1,7 @@
 import { AuthRequiredError } from "./auth.js";
 import { MAX_SIZE, sha256Hex } from "./archive.js";
-import type { SnapshotHistoryEntry } from "./types.js";
+import type { SnapshotHistoryEntry, BlobEntry } from "./types.js";
+export const MAX_MANIFEST = 16 * 1024 * 1024;
 const API = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER = "application/vnd.google-apps.folder";
@@ -53,40 +54,84 @@ export class DriveRestClient {
     }
     return res;
   }
-  private async unique(query: string): Promise<DriveFileMeta | null> {
+  private async *list(query: string) {
     const params = new URLSearchParams({
       q: query + " and trashed = false",
       spaces: "drive",
       fields:
-        "nextPageToken,incompleteSearch,files(id,name,modifiedTime,version,mimeType)",
+        "nextPageToken,incompleteSearch,files(id,name,modifiedTime,version,mimeType,sha256Checksum,size,appProperties)",
     });
-    let match: DriveFileMeta | null = null;
+
     do {
       const page = await (await this.request(API + "?" + params)).json();
       if (page.incompleteSearch || !Array.isArray(page.files))
         throw new Error("Incomplete Drive search");
-      for (const file of page.files) {
-        if (match)
-          throw new Error(
-            "Multiple matching Drive folders or manifests. Resolve duplicates before syncing.",
-          );
-        match = file;
-      }
+      yield* page.files;
       if (!page.nextPageToken) break;
       params.set("pageToken", page.nextPageToken);
     } while (true);
+  }
+  private async unique(query: string): Promise<DriveFileMeta | null> {
+    let match: DriveFileMeta | null = null;
+    for await (const file of this.list(query)) {
+      if (match)
+        throw new Error(
+          "Multiple matching Drive folders or manifests. Resolve duplicates before syncing.",
+        );
+      match = file;
+    }
     return match;
   }
-  async ensureAppFolder(name: string): Promise<string> {
+  async verifiedBlobs(folderId: string) {
+    const index = new Map<string, BlobEntry>();
+    for await (const f of this.list(
+      quote(folderId) + " in parents and mimeType = 'application/octet-stream'",
+    )) {
+      if (
+        f.sha256Checksum &&
+        f.name === f.sha256Checksum &&
+        f.appProperties?.driveSyncBlob === f.name
+      )
+        index.set(f.name, {
+          hash: f.name,
+          fileId: f.id,
+          sizeBytes: Number(f.size),
+        });
+    }
+    return index;
+  }
+  findSubfolder(parent: string, name: string) {
+    return this.unique(
+      "name = " +
+        quote(name) +
+        " and mimeType = " +
+        quote(FOLDER) +
+        " and " +
+        quote(parent) +
+        " in parents",
+    );
+  }
+  ensureSubfolder(parent: string, name: string) {
+    return this.ensureAppFolder(name, parent);
+  }
+  async ensureAppFolder(name: string, parent?: string): Promise<string> {
     const find = () =>
-      this.unique("name = " + quote(name) + " and mimeType = " + quote(FOLDER));
+      parent
+        ? this.findSubfolder(parent, name)
+        : this.unique(
+            "name = " + quote(name) + " and mimeType = " + quote(FOLDER),
+          );
     const existing = await find();
     if (existing) return existing.id;
     const created = await (
       await this.request(API, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, mimeType: FOLDER }),
+        body: JSON.stringify({
+          name,
+          mimeType: FOLDER,
+          parents: parent ? [parent] : undefined,
+        }),
       })
     ).json();
     if ((await find())?.id !== created.id) throw new ConcurrentWriteError();
@@ -130,7 +175,7 @@ export class DriveRestClient {
     return (await this.media(id, Math.min(limit, MAX_SIZE))).bytes;
   }
   async readJson<T>(id: string) {
-    const { bytes, etag } = await this.media(id, 1024 * 1024);
+    const { bytes, etag } = await this.media(id, MAX_MANIFEST);
     return {
       data: JSON.parse(new TextDecoder().decode(bytes)) as T,
       etag,
@@ -148,6 +193,7 @@ export class DriveRestClient {
     existingFileId?: string;
     etag?: string | null;
     snapshotHash?: string;
+    blobHash?: string;
   }): Promise<DriveFileMeta> {
     const {
       folderId,
@@ -162,7 +208,11 @@ export class DriveRestClient {
       name,
       mimeType,
       parents: existingFileId ? undefined : [folderId],
-      appProperties: snapshotHash ? { driveSyncV1: snapshotHash } : undefined,
+      appProperties: params.blobHash
+        ? { driveSyncBlob: params.blobHash }
+        : snapshotHash
+          ? { driveSyncV1: snapshotHash }
+          : undefined,
     });
     const media = new Blob([content as string | Uint8Array<ArrayBuffer>], {
       type: mimeType,
@@ -210,7 +260,25 @@ export class DriveRestClient {
   }
   /** Never trust manifest IDs alone to identify disposable files. */
   async trashSnapshot(folderId: string, entry: SnapshotHistoryEntry) {
-    const url = API + path(entry.fileId);
+    return this.trashOwned(
+      folderId,
+      entry.fileId,
+      entry.fileName,
+      entry.checksum,
+      false,
+    );
+  }
+  async trashBlob(folderId: string, blob: BlobEntry) {
+    return this.trashOwned(folderId, blob.fileId, blob.hash, blob.hash, true);
+  }
+  private async trashOwned(
+    folderId: string,
+    id: string,
+    name: string,
+    hash: string,
+    blob: boolean,
+  ) {
+    const url = API + path(id);
     const file = await (
       await this.request(
         url + "?fields=name,parents,mimeType,appProperties,sha256Checksum",
@@ -218,10 +286,11 @@ export class DriveRestClient {
     ).json();
     if (
       !file.parents?.includes(folderId) ||
-      file.name !== entry.fileName ||
-      file.mimeType !== "application/zip" ||
-      file.appProperties?.driveSyncV1 !== entry.checksum ||
-      file.sha256Checksum !== entry.checksum
+      file.name !== name ||
+      file.mimeType !==
+        (blob ? "application/octet-stream" : "application/zip") ||
+      file.appProperties?.[blob ? "driveSyncBlob" : "driveSyncV1"] !== hash ||
+      file.sha256Checksum !== hash
     )
       throw new Error("Cannot verify snapshot ownership or contents");
     await this.request(url, {

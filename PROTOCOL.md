@@ -1,6 +1,6 @@
-# Drive Sync Protocol 1.0
+# Drive Sync Protocol 1.0 and 2.0
 
-The protocol stores complete snapshots of a single application in a dedicated My Drive folder. The folder defaults to `AppSync - <appName>`. A caller can select an existing accessible folder by ID. Select a stable app name, folder and OAuth project across devices. Files can be visible to anyone with access to that folder.
+The protocol stores versioned snapshots of a single application in a dedicated My Drive folder. The folder defaults to `AppSync - <appName>`. A caller can select an existing accessible folder by ID. Select a stable app name, folder and OAuth project across devices. Files can be visible to anyone with access to that folder.
 
 ## Manifest
 
@@ -29,7 +29,19 @@ One UTF-8 `application/json` file named `manifest.json` identifies the committed
 }
 ```
 
-Use safe positive integers for committed revisions and byte lengths. Use UTC ISO timestamps and a stable, opaque device identifier. History has unique file IDs and strictly descending revisions. Its first entry matches the head's ID, revision, checksum, device and timestamp. The checksum is lowercase hexadecimal SHA-256 of the complete ZIP. The SDK rejects multiple matching folders or manifests, an unexpected app name or version, inconsistent history, and manifests over 1 MiB.
+Use safe positive integers for committed revisions and byte lengths. Use UTC ISO timestamps and a stable, opaque device identifier. History has unique file IDs and strictly descending revisions. Its first entry matches the head's ID, revision, checksum, device and timestamp. The checksum is lowercase hexadecimal SHA-256 of the complete ZIP. The SDK rejects multiple matching folders or manifests, an unexpected app name or version, inconsistent history, and manifests over 16 MiB.
+
+## Version 2.0 media
+
+New media backups use protocolVersion `2.0`. The top-level `blobs` object equals the latest history entry's mapping. Each key is a relative path. Each value contains `hash` (SHA-256 lowercase hex of the raw bytes), `fileId` (Drive ID of the binary) and `sizeBytes` (nonnegative integer). A historical entry without a map uses only its own inline ZIP. Never substitute the current mapping for an earlier entry.
+
+The ZIP contains `media.json` when external media is present. This file maps each path to its hash alone. It must exactly match the manifest entry after removing IDs and lengths. Do not mix external and inline files in one archive. The ZIP digest therefore covers path and content changes, while staying independent of Drive IDs. Keep `checksum` as the SHA-256 of the ZIP and `sizeBytes` as the ZIP length.
+
+Use a single `blobs` child folder with one `application/octet-stream` file per distinct hash. Use the digest as its name and set the private property `driveSyncBlob` to the digest. Reuse verified files, including those uploaded before a failed commit. Transfer up to five at once. On restore, reuse matching local hashes and verify every missing file's size and SHA-256 before import. Limit external media to 9,998 paths, 256 MiB per file and 1 GiB total.
+
+When pruning, subtract all retained file IDs from the blob IDs in evicted revisions. Recheck the committed manifest, then verify each candidate's parent, name, MIME type, private property and checksum before trashing. Leave ambiguous objects intact.
+
+Version 1.0 writers must reject 2.0 manifests. Version 2.0 readers also accept 1.0. A folder may keep 1.0 until the first external media commit. Continue writing 2.0 after upgrade even when a later snapshot has no external media.
 
 ## Immutable snapshot
 
@@ -38,6 +50,7 @@ Each commit creates a new `application/zip` file. Filenames replace colons and p
 | ZIP entry | Contents |
 | --- | --- |
 | `data.json` | Required UTF-8 JSON matching the application schema |
+| `media.json` | Version 2.0 external content hashes, when present |
 | `files/<path>` | Optional binary asset, one entry per file |
 | `keys.json` | Optional UTF-8 JSON mapping each IndexedDB store without a key path to its keys, in the same order as the store's array in data.json |
 
@@ -69,4 +82,4 @@ An explicit pull selects only a retained ID, checks length and digest before ext
 
 The SDK uses Web Locks where available within one origin. Drive folder creation, uploads and manifest updates are separate operations. Simultaneous writers can still race, particularly when a conditional validator is unavailable. Keep ambiguous ZIPs for manual recovery. After failure, fetch fresh history before retrying. Never infer the current version from filenames or timestamps alone.
 
-A checksum detects corruption. A writer with access to both ZIP and manifest can change both. Snapshots are ordinary readable ZIPs. For confidential payloads, design authenticated encryption and key recovery separately.
+A checksum detects corruption. A writer with access to both ZIP and manifest can change both. Snapshots are readable ZIPs and may reference external media. For confidential payloads, design authenticated encryption and key recovery separately.

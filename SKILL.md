@@ -13,8 +13,8 @@ description: Add user-owned Google Drive backups, cross-device sync, or version 
 6. Surface conflicts. Let users compare revisions, cancel, or download both ZIPs. Return `use-local` or `use-remote` only for a deliberate choice. On a concurrent write, reload history. Avoid automatic force pushes. Stop any `watch()` subscription on disconnect.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.1.1/drive-sync.min.js"
-  integrity="sha384-Tk4pxl3E4u8+fZk8N0M8lk1j5jCXnowhcAPKLHvy3uw2RlBehKhC3VAvJcUoP4Pu"
+<script src="https://drive-sync-protocol.vercel.app/v0.2.0/drive-sync.min.js"
+  integrity="sha384-l+sMUmRTOtEZ4DAnYQ0v9DpzFhhHmOeP8QMDt5AtVG7oy8s4l26HsNSvKOcvhD5r"
   crossorigin="anonymous"></script>
 ```
 
@@ -26,6 +26,13 @@ const engine = DriveSync.createDriveSync({
 })
 ```
 
+## Drop-in controls
+
+- For an existing JSON key, add `<drive-sync app-name="Notes" storage-key="notes.v1"></drive-sync>` after the pinned script. For raw strings, use a dedicated `key-prefix` instead. Supply the public `client-id` attribute or let users enter it in the dialog.
+- For a strict app schema or media, assign the engine to the element’s `.engine` property. Reload app state on `sync-complete`. Let the built-in dialog handle conflicts unless the app provides its own `onConflict` callback.
+- In React, import `DriveSyncModal` from `drive-sync-protocol/react`. Pass a stable `engine`, `isOpen`, `onClose` and `onSyncComplete`. The root package has no React runtime dependency.
+- Upgrade all clients before writing deduplicated media into a v1 folder. Set `deduplicateBlobs: false` to stay on v1. For v2 use `downloadSnapshot()` to get a complete ZIP. The stored media index depends on the manifest and the blobs folder.
+
 ## Adapter choices
 
 - Use `createJsonAdapter({getState, setState})` for app-controlled state. Supply a full replacement setter.
@@ -35,4 +42,4 @@ const engine = DriveSync.createDriveSync({
 
 ## Verify
 
-Use disposable data. Exercise first backup, duplicate skip, second-device pull, two divergent edits, cancelled conflict, historical restore, expired access, and corrupt ZIP rejection. Compare media bytes and untouched private keys. Distinguish simulated API tests from live user-authorized tests. Document the limits of whole-archive sync, the lack of end-to-end encryption, and the possibility of concurrent writers.
+Use disposable data. Exercise first backup, duplicate skip, second-device pull, two divergent edits, cancelled conflict, historical restore, expired access, and corrupt ZIP rejection. Compare media bytes and untouched private keys. Distinguish simulated API tests from live user-authorized tests. Document the in-memory size limits and per-revision media retention, the lack of end-to-end encryption, and the possibility of concurrent writers.
