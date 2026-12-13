@@ -1,0 +1,4 @@
+interface:
+  display_name: "Drive Sync Protocol"
+  short_description: "Add and deploy Google Drive sync for local-first apps"
+  default_prompt: "Use $drive-sync-protocol to add Google Drive sync to this app, test safe restores and prepare the deployment."

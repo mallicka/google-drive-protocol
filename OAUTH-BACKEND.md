@@ -12,6 +12,8 @@ Choose one backend per app. Both support the HTML widget, custom adapters, React
 
 ## Common setup
 
+Start with the [deployment checklist](DEPLOYMENT.md). From a skill ZIP, the paths below are relative to the extracted `drive-sync-protocol` folder. Copy server files into a private, durable application directory before configuring secrets. A skill update must never replace a server’s database or credentials.
+
 1. Enable the Drive API. Create a Google [Web application OAuth client](https://console.cloud.google.com/auth/clients). Add your app origin to Authorized JavaScript origins and the exact callback URL to **Authorized redirect URIs**. For Kardex these are `http://localhost:5176` and `http://localhost:5176/drive-auth/callback`. Use HTTPS in production.
 2. Start with the settings in [broker/.env.example](broker/.env.example). Generate a private 32-byte key once with `openssl rand -hex 32`. Store it in `DRIVE_KEY` and keep it stable across restarts. Supply `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `DRIVE_ORIGIN` without a trailing slash. Keep server settings outside the web root, source control, browser build and logs. Use separate keys for separate installations.
 3. Set `DRIVE_SCOPES=file` for normal use. To offer expanded shared-folder grants, set `file,read` or `file,read,write` and enable `allowSharedDriveAccess: true` or the `allow-shared-drive-access` attribute. Each scope needs consent. Read and write are [restricted Drive-wide scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). A viewer still cannot publish. Google may require verification.
@@ -19,16 +21,16 @@ Choose one backend per app. Both support the HTML widget, custom adapters, React
 
 ## Self-host with Node and SQLite
 
-Run from the SDK checkout with Node 24 or newer. Copy the template only for a new installation.
+Use Node 24 or newer. The broker imports `supabase/functions/_shared/broker.mjs` by relative path. Keep that directory layout along with `broker/server.mjs` and `broker/callback.html`. No Supabase account or JS dependencies are needed for SQLite. From a private checkout or extracted package, copy the template only for a new installation.
 
 ```sh
 cp -n broker/.env.example broker/.env
 chmod 600 broker/.env
 # Fill in the server values above before starting.
-npm run broker
+node --env-file=broker/.env broker/server.mjs
 ```
 
-The server listens on `127.0.0.1:5188` by default. Set `PORT` to change it. Use durable storage for `DRIVE_DB` (default `broker/drive.sqlite`). Back up the database and encryption key separately. For an installed package, run `node --env-file=/private/path/drive.env node_modules/drive-sync-protocol/broker/server.mjs` with an explicit durable database path.
+The checkout also provides `npm run broker`. The server listens on `127.0.0.1:5188` by default. Set `PORT` to change it. Use durable storage for `DRIVE_DB` (default `broker/drive.sqlite`). Back up the database and encryption key separately. For an installed package, run `node --env-file=/private/path/drive.env node_modules/drive-sync-protocol/broker/server.mjs` with an explicit durable database path.
 
 Proxy both `POST /drive-auth` and `GET /drive-auth/callback` from the app origin. Preserve Origin, Cookie and Set-Cookie. Disable caching and apply request rate limits. Example Vite setting
 
@@ -115,6 +117,8 @@ For vanilla JS use `DriveSyncSupabase.createSupabaseAuth({ projectId, publishabl
 - **Disconnect** deletes broker credentials. For Google revocation use `await engine.disconnect(true)` and warn the user that other grants in the Google project can be affected. Other devices may retain a previously issued access token until it expires. If the broker is unreachable, revoke access in the Google account.
 
 ## Reproduce the checks
+
+The following maintainer checks require the source checkout, including its tests and local Supabase config. For an installed integration use the [app acceptance tests](DEPLOYMENT.md#acceptance-tests).
 
 Run `npm test` for the SQLite restart, refresh, replay and SDK tests. With `npm run demo`, visit [component checks](http://localhost:5173/components) and [browser checks](http://localhost:5173/test-cdn).
 

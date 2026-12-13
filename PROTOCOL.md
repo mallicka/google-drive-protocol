@@ -4,7 +4,7 @@ The protocol stores versioned snapshots of a single application in a dedicated M
 
 ## Manifest
 
-One UTF-8 `application/json` file named `manifest.json` identifies the committed snapshot. No manifest means revision zero, with null head ID and checksum and empty history. A nonempty manifest has the following shape. Values here are illustrative.
+One UTF-8 `application/json` file named `manifest.json` identifies the committed snapshot. Only a new, eligible library starts at revision zero with a null head ID and checksum and empty history. An inaccessible manifest in a linked library, or a missing manifest for an established folder, is a recovery condition. Never infer an empty remote library from a failed lookup. A nonempty manifest has the following shape. Values here are illustrative.
 
 ```json
 {
@@ -64,7 +64,7 @@ Persist the last successful folder ID, revision, snapshot ID, remote checksum, l
 
 | Condition | Default sync action |
 | --- | --- |
-| No head or local baseline | Create revision 1 when both are absent |
+| New writable library with no head and no baseline | Create revision 1 |
 | Local archive equals head | Adopt head without an upload |
 | Same head and unchanged local hash | Skip |
 | Same head and local changes | Commit revision + 1 |
@@ -72,6 +72,14 @@ Persist the last successful folder ID, revision, snapshot ID, remote checksum, l
 | Unknown baseline with different data, simultaneous edits, historical restore, missing previous head or folder change | Request a decision and fail closed without one |
 
 An explicit pull selects only a retained ID, checks length and digest before extraction, validates the data and rechecks for changes before replacing local state. A historical pull changes local state only. To publish it, choose the local version at the next conflict. This creates a fresh revision. No automatic merge occurs.
+
+## Access and damaged history
+
+A linked destination uses the same snapshot format as personal storage. The selected OAuth account, scope, folder preference, schedule, tokens and local sync baseline are client or broker state. Never store them as part of the manifest. A broader OAuth grant does not change a collaborator's Drive role. Each operation must respect the effective OAuth and Drive permissions.
+
+The SDK reports unavailable entries by file ID alongside the fetched manifest. It checks retained ZIPs and referenced media. Missing, moved, inaccessible or trashed files can affect multiple entries. Keep these diagnostics separate from committed history. A listing is not a checksum verification. Verify bytes during restore.
+
+If the latest revision is unavailable, suspend normal reconciliation. Keep valid historical restores accessible. Prefer restoring files from Trash. A confirmed replacement rechecks the expected folder ID, missing head ID and current availability before publishing a new revision. A confirmed personal-folder replacement starts separate history. A missing linked folder must never trigger a switch to another library.
 
 ## Commit and recovery
 

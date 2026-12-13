@@ -1,205 +1,102 @@
-# drive-sync-protocol
+# Integration recipes
 
-**Zero-backend, Bring-Your-Own-Cloud (BYOC) Google Drive sync protocol & TypeScript SDK for local-first web apps.**
+Use these examples when the [one-element setup](README.md#add-to-a-single-html-page) needs app-specific validation, media or lifecycle management. [Deployment](DEPLOYMENT.md) covers hosting and [persistent OAuth](OAUTH-BACKEND.md) covers both server options.
 
-Give your users complete data ownership, local-first speed, and cross-device synchronization using their own personal Google Drive—without hosting a database, managing user accounts, or paying for storage.
+## Choose the local data contract
 
----
+| Existing source of truth | Select | What import replaces |
+| --- | --- | --- |
+| One JSON value | `createJsonStorageAdapter({ key: "notes.v1", initial: { text: "" } })` | That key, including a valid JSON string literal |
+| Prefixed raw keys | `createLocalStorageAdapter({ keyPrefix: "notes:", raw: true })` | All matching keys. Export strips the prefix. Absent entries are removed. |
+| Redux, Zustand, Vue or custom state | `createJsonAdapter({ getState, setState })` | The exported slice. Replace it completely, persist and notify subscribers. |
+| IndexedDB and optional media | `createIndexedDBOpfsAdapter({ dbName, storeNames, includeOpfs, opfsSubdir })` | The selected stores and the entire chosen media subtree |
+| Multiple stores or special encodings | Implement `StorageAdapter<T>` | The data contract you define, including rollback on partial failure |
 
-## Why `drive-sync-protocol`?
+Keep snapshots deterministic. Exclude timestamps generated only at export, loading flags, caches, auth sessions and per-device settings. Preserve array ordering when significant. Validate every field needed for a complete import. A parser that silently strips fields can make a valid-looking backup incomplete.
 
-Local-first apps (`IndexedDB`, `OPFS`, `localStorage`) offer instant performance and total privacy, but syncing across devices usually forces you to build and pay for a backend. 
+### Plain state with an existing save queue
 
-`drive-sync-protocol` solves this by treating a dedicated folder in the user's personal Google Drive (`AppSync - <AppName>`) as a versioned, content-addressed snapshot store:
+The `DriveSync` global comes from the main script in [the HTML example](examples/index.html). Replace the host functions with the app's real persistence methods. Use an allowlist for fields and preserve the schema version.
 
-- **Zero Backend Required**: Pure client-side Google Identity Services (GIS) OAuth 2.0 + Google Drive v3 REST API.
-- **Limited Drive access**. By default the SDK requests `https://www.googleapis.com/auth/drive.file` for files created or opened through your app.
-- **Bring Your Own Client ID**: Ship a default OAuth Client ID *and* let power users paste their own Google Cloud Client ID in settings so your app works forever independently.
-- **Non-Blocking Web Worker Pipeline**: Runs `fflate` ZIP compression and `SHA-256` hashing off the main thread so large media decks never stall your UI.
-- **Content-Addressed Blob Deduplication (`/blobs/<sha256>`)**: Binary media files (audio, images, attachments) are hashed and uploaded once. Incremental syncs only zip and upload lightweight JSON changes.
-- **Built-In Snapshot History & Rollback**: Retains the last \(N\) immutable ZIP snapshots with 1-click restore and automatic garbage collection.
-
----
-
-## Installation
-
-```bash
-npm install /path/to/drive-sync-protocol-0.6.0.tgz zod
+```js
+const adapter = DriveSync.createJsonAdapter({
+  async getState() {
+    await flushPendingSaves()
+    return structuredClone(readSavedDocument())
+  },
+  async setState(next) {
+    await replaceSavedDocument(next)
+    resetUndoAndReloadDocument()
+  }
+})
 ```
 
-Run `npm pack` in this repository to build the tarball. For the optional modal, use React 18 or newer. See the [HTML and React integration guide](README.md).
+Give the engine a synchronous `schema.parse` that accepts unknown input and either returns the complete validated value or throws. Use the same rule for upload and import. Keep migrations explicit and reversible. For JSON in one localStorage key, [the standalone sample](examples/index.html) includes an editable note, validated storage, history UI, and a local ZIP download.
 
----
+### IndexedDB and OPFS
 
-## Quick Start (IndexedDB + OPFS Media)
+[The typed sample](examples/indexeddb.ts) expects one existing `notes` store with an inline string `id`, a `text` field and optional relative `audio` path. It validates both missing and extra attachments in a dedicated `media/` directory. Adapt **all three** of the store allowlist, schema and reference checks. Call it from a client-side module after initializing the database.
 
-```tsx
-import React, { useState } from 'react';
-import {
-  DriveSyncEngine,
-  createIndexedDBOpfsAdapter,
-} from 'drive-sync-protocol';
-import { DriveSyncModal } from 'drive-sync-protocol/react';
-import { z } from 'zod';
+```ts
+import { makeNotesSync } from "./indexeddb"
 
-// 1. Define a strict Zod schema to validate synced JSON state
-const AppSchema = z.strictObject({
-  decks: z.array(z.record(z.string(), z.unknown())),
-  cards: z.array(z.record(z.string(), z.unknown())),
-});
+const widget = document.createElement("drive-sync")
+widget.engine = makeNotesSync({
+  clientId, dbName: db.name,
+  isEditingOrSaving: () => editor.dirty || recorder.active || saves.pending,
+  // Add session, pickerApiKey and allowSharedDriveAccess only as configured.
+})
+widget.addEventListener("sync-complete", () => reloadFromDatabase())
+widget.addEventListener("sync-error", event => showSyncError((event as CustomEvent).detail))
+document.querySelector("#toolbar")!.append(widget)
+```
 
-// 2. Initialize the sync engine
-export const syncEngine = new DriveSyncEngine({
-  appName: 'Kardex',
-  clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID || '',
-  schema: AppSchema,
-  adapter: createIndexedDBOpfsAdapter<z.infer<typeof AppSchema>>({
-    dbName: 'kardex',
-    storeNames: ['decks', 'cards'],
-    includeOpfs: true, // Syncs files from the dedicated media directory
-  }),
-  deduplicateBlobs: true,
-  maxBackups: 10,
-  // The dialog handles conflicts and asks before replacing local data.
-});
+- Allowlist all related stores together, such as notes, decks, schedules and review history. Omitting `storeNames` selects **every** store. Initialize the application schema first. The adapter aborts a database upgrade.
+- Store arrays of plain JSON records. For stores without a key path, preserve `payload.keys[store]` in record order through any wrapper. Serialize Date, Map, Blob, binary keys and other unsupported values explicitly. Never sort records without moving their corresponding keys.
+- OPFS is opt-in. Media paths are relative to the selected directory, e.g. `clips/a.webm` under `media/`. Place pending recordings, caches and unrelated files outside it. On import the adapter mirrors files and runs a single IndexedDB write transaction. It attempts media rollback on failure. Keep a separate export and enough space for staging.
+- The example blocks export when local attachments are missing. Explicit restore still reads local data for change detection, so this stricter adapter also blocks repair of a broken local dataset. Use `downloadSnapshot()` to save a known-good archive, then provide a separate, confirmed repair workflow. Avoid deleting local records to get past validation.
+- The first deduplicated media commit upgrades a 1.0 library to 2.0. Upgrade all readers first or use `deduplicateBlobs: false` on 1.0. Each history entry has its own mapping. Obtain a complete ZIP with `downloadSnapshot(fileId)`, subject to [size limits](README.md#limits-and-verification). A ZIP copied directly from Drive can omit media.
 
-// 3. Render the drop-in Sync Modal
-export function SyncButton({ onReloadApp }: { onReloadApp: () => void }) {
-  const [isOpen, setIsOpen] = useState(false);
+### Custom adapters
 
-  return (
-    <>
-      <button onClick={() => setIsOpen(true)}>Cloud Sync</button>
-      <DriveSyncModal
-        isOpen={isOpen}
-        onClose={() => setIsOpen(false)}
-        engine={syncEngine}
-        appName="Kardex"
-        onSyncComplete={onReloadApp}
-      />
-    </>
-  );
+```ts
+import type { StorageAdapter } from "drive-sync-protocol"
+
+const adapter: StorageAdapter<DocumentData> = {
+  async exportState() {
+    await flushPendingSaves()
+    return { data: await readValidatedData(), files: await readAttachmentBytes() }
+  },
+  async importState({ data, files = {} }) {
+    await validateAllReferences(data, files)
+    await replaceDocumentAndFilesWithRollback(data, files)
+  },
 }
 ```
 
----
+Those functions belong to the app. Use a record of safe relative paths to Uint8Array. Set `transferFiles: true` only when every export hands over fresh disposable buffers. Use paired async `getMeta(key)` and `setMeta(key, value)` hooks for metadata outside localStorage. Missing metadata returns null. Keep metadata outside exports. The widget still stores its folder and schedule preferences in localStorage.
 
-## Storage Adapters
+## Mount the controls
 
-Choose the built-in adapter that matches your app's storage layer, or implement the `StorageAdapter<TData>` interface for custom stores (like SQLite WASM):
+**HTML** — set attributes before the first opening. For a custom engine use `<drive-sync id="drive" no-trigger></drive-sync>` and assign `.engine` before calling `.showModal()`. Use `.close()` to dismiss. Style the trigger with `::part(trigger)` or `--drive-sync-color`. The widget loads Google services on demand.
 
-### 1. IndexedDB + OPFS (`createIndexedDBOpfsAdapter`)
-Dumps all IndexedDB object stores into `data.json` and recursively syncs binary files from the Origin Private File System (OPFS).
+**React** — see [the React app](examples/react.tsx). Import the wrapper from `drive-sync-protocol/react`. Keep the engine stable per signed-in user and dataset. Initialize on the client after app storage is ready. Keep the wrapper mounted with `isOpen={false}` between openings to retain scheduling. Use `onClose`, `onSyncComplete` and `onError`. On account change stop observers, clear in-memory state, unmount and create a new user-scoped engine. [Sign-out behavior](OAUTH-BACKEND.md#existing-signed-in-app) differs from forgetting the server grant.
 
-```ts
-import { createIndexedDBOpfsAdapter } from 'drive-sync-protocol';
+**Host lifecycle** — flush pending writes before manual operations. Use a host-controlled trigger if that requires awaiting work. Disable competing editors through local replacement and rehydration. Guard against late writes from other tabs too. Use `canAutoSync` to defer scheduled checks. It does not guard a manual restore. If the app boots offline or a script fails, preserve local editing and provide a retry path for Drive.
 
-const adapter = createIndexedDBOpfsAdapter({
-  dbName: 'my-app-db',
-  storeNames: ['notes', 'settings'], // Optional: defaults to all stores
-  includeOpfs: true,
-  opfsSubdir: 'media', // Optional: defaults to the media directory
-});
-```
+| Element event | Detail and response |
+| --- | --- |
+| `sync-status` | Status string. Show progress for authenticating, checking, hashing, uploading and downloading. Treat conflict as awaiting a choice. |
+| `sync-complete` | `{ action: "restore", entry }` or `{ action: "backup" | "sync" | "auto", manifest }`. Re-read saved state. Equal snapshots may share the same revision. |
+| `sync-error` | Error object. Keep messages visible when the dialog is closed. Offer an appropriate recovery action. |
+| `sync-close` | The dialog closed. Work may still be running. |
 
-### 2. `localStorage` (`createLocalStorageAdapter`)
-Syncs all `window.localStorage` keys matching a namespace prefix.
+## Build a custom sync UI
 
-```ts
-import { createLocalStorageAdapter } from 'drive-sync-protocol';
+Use [engine operations](README.md#operations). Standard login starts on a click. A persisted login may resume silently. For a custom folder picker, `const id = await engine.pickFolder()` returns null on cancellation. Only call `await engine.selectFolder(id)` for a real selection. Omitting the ID switches to personal storage. Switching destinations does not create separate local datasets.
 
-const adapter = createLocalStorageAdapter({
-  keyPrefix: 'myapp_',
-});
-```
+Read `const remote = await engine.fetchManifest()`. Show `folderName`, `folderId`, `canWrite`, `writeError` and `manifest.history`. Disable restores for entries with `remote.unavailable[entry.fileId]`. Validate permissions on every attempted publication. A missing latest snapshot needs [recovery](README.md#recover-a-damaged-backup), not an automatic overwrite.
 
-### 3. Plain JSON / State Stores (`createJsonAdapter`)
-Works with Zustand, Redux, Vue Pinia, or plain in-memory objects.
+With no handler a conflict throws `SyncConflictError`. A host `onConflict` overrides the widget. Offer `abort` by default, `use-local` only if writable and confirmed, and `use-remote` or `download-both` only with a usable remote revision. For explicit links, await `context.downloadBoth()` and save the two returned Blobs. Revoke object URLs when done. A resolved promise can also mean cancel, download or no change.
 
-```ts
-import { createJsonAdapter } from 'drive-sync-protocol';
-
-const adapter = createJsonAdapter({
-  getState: () => store.getState(),
-  setState: (newState) => store.setState(newState),
-});
-```
-
----
-
-## Drive Folder & Wire Format (v2.0)
-
-When a user connects their Google Drive, the SDK creates a dedicated folder named `AppSync - <AppName>` with the following layout:
-
-```text
-My Drive/
-└── AppSync - Kardex/
-    ├── manifest.json                        # Source-of-truth revision & blob index
-    ├── snapshot-2026-12-13T18-00-00Z-rev2.zip
-    ├── snapshot-2026-12-13T17-30-00Z-rev1.zip
-    └── blobs/
-        ├── 9f86d081884c7d659a2feaa0c55ad015... # SHA-256 content-addressed audio/image
-        └── 4b227777d4dd1fc61c6f884f48641d02...
-```
-
-### How Deduplication Works
-1. **Hash**: On `push()`, the Web Worker computes the `SHA-256` digest of every local binary file.
-2. **Diff**: Files verified in the Drive blobs directory are reused.
-3. **Upload**: Only new binary blobs are uploaded to `/blobs/<sha256>`, while `data.json` is zipped and uploaded as a lightweight `snapshot-*.zip`.
-4. **Garbage Collect**: Verified snapshots older than `maxBackups` are moved to trash along with any `/blobs/<sha256>` files no longer referenced by any active or historical snapshot.
-
----
-
-## Google Cloud Console OAuth Setup Guide
-
-To use `drive-sync-protocol`—either as a **developer** deploying an app or as an **end user** supplying your own Client ID—create a free Google Cloud OAuth 2.0 Web Client ID:
-
-### Step 1: Create a Google Cloud Project
-1. Go to the [Google Cloud Console](https://console.cloud.google.com/).
-2. Click the **Project Dropdown** in the top navigation bar and select **New Project**.
-3. Give it a name (e.g., `My Local App Sync`) and click **Create**.
-
-### Step 2: Enable the Google Drive API
-1. In the left sidebar, navigate to **APIs & Services → Library**.
-2. Search for **Google Drive API**.
-3. Click **Google Drive API** and press **Enable**.
-
-### Step 3: Configure the OAuth Consent Screen
-1. Go to **APIs & Services → OAuth consent screen**.
-2. Select **External** as the User Type and click **Create**.
-3. Fill in the required fields:
-   - **App name**: Your app's name (e.g., `Kardex Personal Sync`).
-   - **User support email**: Select your email address.
-   - **Developer contact information**: Enter your email address.
-4. Click **Save and Continue**.
-5. On the **Scopes** step, click **Add or Remove Scopes**, search for `drive.file`, select **`.../auth/drive.file`**, and click **Update → Save and Continue**.
-   > **Note:** Optional expanded sharing permissions require separate review. Because `drive.file` is a non-sensitive, per-file scope, you do **not** need to submit your app for Google's restricted-scope security verification.
-6. *(Optional for Personal / Testing Mode)*: If you keep the app in **Testing** mode instead of clicking **Publish App**, add your own Google email address under **Test users** so you can sign in immediately.
-
-### Step 4: Create a Web OAuth 2.0 Client ID
-1. Go to **APIs & Services → Credentials**.
-2. Click **+ Create Credentials → OAuth client ID**.
-3. Set **Application type** to **Web application**.
-4. Under **Authorized JavaScript origins**, add the exact URL(s) where your app runs (do **not** include a trailing slash):
-   - Local development: `http://localhost:5173` (or your local dev port)
-   - Production domain: `https://example.com`
-5. Leave **Authorized redirect URIs** blank (Google Identity Services handles token popups via JavaScript origins).
-6. Click **Create**.
-
-### Step 5: Copy Your Client ID
-Copy the generated **Client ID** (it ends in `.apps.googleusercontent.com`).
-- **Developers**: Set it as `VITE_GOOGLE_CLIENT_ID` (or pass it into `new DriveSyncEngine({ clientId })`).
-- **End Users**: Open the app's **Drive sync → Client settings** settings, paste your Client ID, and click **Save**.
-
----
-
-## AI Coding Skill (`SKILL.md`)
-
-This repository includes a portable [`SKILL.md`](./SKILL.md) specification. Drop `SKILL.md` into your AI coding assistant's skills folder (Claude Code, Cursor, Windsurf, etc.) to automatically scaffold `drive-sync-protocol` integration for any client-side web project.
-
----
-
-## License
-
-MIT
-
+The widget owns the interval preference. For a headless scheduler, check visibility, online state, `engine.canAutoSync` and the user-approved destination, then call `engine.syncScheduled(folderId)`. Pause and surface errors or conflicts. `watch(onError)` runs a normal sync immediately and again on focus and network return. It does not implement the widget's interval or editing guards. Call the returned disposer during teardown.

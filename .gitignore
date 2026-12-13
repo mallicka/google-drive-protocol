@@ -11,3 +11,5 @@ broker/*.sqlite*
 supabase/functions/.env*
 
 !broker/.env.example
+
+drive-sync-protocol-skill-*.zip
