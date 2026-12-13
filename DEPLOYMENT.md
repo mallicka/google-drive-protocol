@@ -2,7 +2,7 @@
 
 Use one stable app origin per environment. A normal static deployment is enough for browser sign-in. Persistent sign-in adds a server component. All three modes send the user's snapshots directly to Google Drive.
 
-**Encryption preview** — use the [local 0.8.0 package](ENCRYPTION.md) for encrypted backups. The 0.6.0 CDN does not support them. Test key recovery on the final relying-party origin before depending on passkeys. Broker secrets protect OAuth grants only. Back up sample data, activate a recovery code offline and recover in a fresh profile. Test a passphrase change and verify the same snapshot and attachment IDs. Keep a compatible client available for each wire format in use.
+**Encryption preview** — use the [0.8.0 SDK](ENCRYPTION.md) from the pinned CDN or a self-hosted copy. Test key recovery on the final relying-party origin before depending on passkeys. Broker secrets protect OAuth grants only. Back up sample data, activate a recovery code offline and recover in a fresh profile. Test a passphrase change and verify the same snapshot and attachment IDs. Keep a compatible client available for each wire format in use.
 
 ## Choose the deployment
 

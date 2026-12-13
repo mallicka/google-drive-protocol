@@ -1,0 +1,23 @@
+<template>
+<style>#root{position:absolute;inset:0;overflow:hidden}</style>
+<div id="root" data-composition-id="app" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap><div class="label appcopy" style="position:absolute;left:192px;top:128px">02 &nbsp; / &nbsp; Kardex</div>
+<h2 class="appcopy" style="position:absolute;left:192px;top:199px;font-size:82px">Keep the deck <em>and its media.</em></h2>
+<div class="screen appdeck" style="left:186px;top:385px;width:734px;height:540px"><img src="assets/deck.png" style="width:1750px;left:-143px;top:-98px"></div>
+<div class="appcode" style="position:absolute;left:985px;top:427px">
+<pre style="line-height:1.7;font-size:31px"><em>DriveSync</em>
+ .createIndexedDBOpfsAdapter({
+   dbName: db.name,
+   storeNames: Object.keys(backupStores),
+   includeOpfs: <em>true</em>,
+   opfsSubdir: <em>'media'</em>
+ })</pre></div></div>
+<script>
+const tl=gsap.timeline({paused:true,defaults:{ease:"power3.out",duration:.52}});
+const rise=(s,t=0)=>tl.fromTo(s,{y:60,opacity:0},{y:0,opacity:1,stagger:.08},t);
+const move=(s,x,y,t,d=.56)=>tl.to(s,{x,y,duration:d,ease:"power3.inOut"},t);
+const tap=(s,t)=>tl.to(s,{scale:.78,duration:.1,yoyo:true,repeat:1},t-.1);
+rise(".appcopy");rise(".appdeck",.23);rise(".appcode",.65);
+tl.to(".appdeck",{scale:1.05,duration:3.3},1);
+window.__timelines["app"]=tl;
+</script>
+</template>

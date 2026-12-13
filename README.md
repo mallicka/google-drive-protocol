@@ -2,11 +2,11 @@
 
 Save a local-first browser app to the user's Google Drive. A ZIP stores the application state. Media is shared by hash across revisions, and the manifest tracks the ten most recent versions by default. No app server is required.
 
-**[AI integration skill](SKILL.md)** · [HTML](examples/index.html) · [React](examples/react.tsx) · [IndexedDB + OPFS](examples/indexeddb.ts) · [Recipes](README2.md) · [Deploy](DEPLOYMENT.md) · [Wire format](PROTOCOL.md) · [MIT license](LICENSE)
+**[Quickstart, launch video and downloads](https://mallicka.github.io/google-drive-protocol/)** · **[AI integration skill](SKILL.md)** · [HTML](examples/index.html) · [React](examples/react.tsx) · [IndexedDB + OPFS](examples/indexeddb.ts) · [Recipes](README2.md) · [Deploy](DEPLOYMENT.md) · [Wire format](PROTOCOL.md) · [MIT license](LICENSE)
 
-## Encrypted backups · local preview
+## Encrypted backups · preview
 
-[Try the encrypted demo](http://localhost:5173/encrypted) after starting the local server. [Encryption setup, key choices and recovery](ENCRYPTION.md) cover passphrases, PRF-capable passkeys, offline recovery codes and host-managed AES keys. Owners can replace an unlock method without rewriting snapshots or attachments. The downloadable 0.8.0 SDK includes the feature. The public 0.6.0 CDN snippets below support plaintext backups only. Keep existing data in place and test a separate library with disposable data.
+[Try the encrypted demo](http://localhost:5173/encrypted) after starting the local server. [Encryption setup, key choices and recovery](ENCRYPTION.md) cover passphrases, PRF-capable passkeys, offline recovery codes and host-managed AES keys. Owners can replace an unlock method without rewriting snapshots or attachments. The 0.8.0 CDN and downloadable SDK both support encrypted backups. Enable encryption explicitly. Keep existing data in place and test a separate library with disposable data.
 
 ## Give the integration to a coding agent
 
@@ -91,8 +91,8 @@ This smoke test covers browser OAuth. Test persistent sign-in, cross-account sha
 For a page that already saves JSON under `notes.v1`, add the script and one element. Change the app name and key to match your app. The button opens a dialog with connection settings, sync, backup, conflicts and a version history. Restores ask for confirmation.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.6.0/drive-sync.min.js"
-  integrity="sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ"
+<script src="https://drive-sync-protocol.vercel.app/v0.8.0/drive-sync.min.js"
+  integrity="sha384-QXTt6Ule5HDwT9xThU7mSf7Lg3fu5Tuv19pPzugYkvf06yjefixzKBytHq8LgZYu"
   crossorigin="anonymous"></script>
 <drive-sync app-name="MyNotes" storage-key="notes.v1"></drive-sync>
 ```
@@ -266,4 +266,11 @@ Use `folderName` for a custom dedicated folder or `folderId` for one already acc
 
 ### Release
 
-`npm run build` emits ESM, declarations, the main and optional Supabase browser bundles, the main script’s SHA-384 integrity hash and, only when the published version in `package.json` matches the build, a static Vercel directory under `cdn/`. Keep `driveSyncCDN` version and integrity hashes pinned to the public release during local previews. Deploy only that directory to publish browser assets. Keep old version directories available on future deployments. Bump the version for any byte change, preserve prior pinned bundles and update the example and integrity values together. Public npm publication is separate.
+`npm run build` emits ESM, declarations, the main and optional Supabase browser bundles, the main script’s SHA-384 integrity hash and, only when the published version in `package.json` matches the build, a static Vercel directory under `cdn/`. Keep `driveSyncCDN` version and integrity hashes pinned to the public release during previews. Deploy only that directory to publish browser assets. Keep old version directories available on future deployments. Bump the version for any byte change, preserve prior pinned bundles and update the example and integrity values together. Public npm publication is separate.
+
+
+### Landing page and video
+
+The [GitHub Pages site](https://mallicka.github.io/google-drive-protocol/) publishes through the Pages workflow on pushes to `master`. Run `npm run skill:pack` followed by `node scripts/site.mjs` to assemble `public-site/` locally. Serve that folder alone. The workflow checks the SDK against the CDN integrity hashes. For a release, update the pinned version, hashes, examples and download names together.
+
+The [42-second walkthrough](https://mallicka.github.io/google-drive-protocol/drive-sync.mp4) uses the Kardex sample deck with simulated Google responses. See the [HyperFrames source](https://github.com/mallicka/google-drive-protocol/tree/master/launch) for the editable project. The browser demo uses recorded states of the real widget.

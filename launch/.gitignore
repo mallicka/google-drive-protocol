@@ -1,0 +1,15 @@
+assets/gsap.min.js
+assets/*.woff2
+assets/score.*
+.hyperframes*
+.media/
+renders/
+snapshots/
+*.log
+*.mp4
+
+.thumbnails/
+.waveform-cache/
+assets/result.png
+AGENTS.md
+CLAUDE.md

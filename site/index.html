@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Drive Sync Protocol — Google Drive sync for local-first apps</title>
+    <meta
+      name="description"
+      content="Add versioned backups, shared folders and optional encrypted recovery to local-first web apps with an open-source Google Drive SDK for HTML, React and IndexedDB."
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <meta property="og:title" content="Drive Sync Protocol" />
+    <meta
+      property="og:description"
+      content="Google Drive sync for local-first apps. See a deleted Kardex flashcard come back in 42 seconds."
+    />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:url"
+      content="https://mallicka.github.io/google-drive-protocol/"
+    />
+    <link rel="icon" href="mark.svg" />
+    <link
+      rel="preload"
+      as="font"
+      href="manrope.woff2"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="page.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="arrow" viewBox="0 0 24 24">
+        <path d="M4 12h16m-7-7 7 7-7 7" />
+      </symbol>
+      <symbol id="out" viewBox="0 0 24 24">
+        <path d="M5 19 19 5M6 5h13v13" />
+      </symbol>
+      <symbol id="copyicon" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="13" height="13" rx="3" />
+        <path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1" />
+      </symbol>
+      <symbol id="download" viewBox="0 0 24 24">
+        <path
+          d="M12 2v13m-6-6 6 6 6-6M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"
+        />
+      </symbol>
+    </svg>
+    <header>
+      <nav class="wrap" aria-label="Main">
+        <a class="brand" href="./"
+          ><img src="mark.svg" width="34" height="34" alt="" />Drive Sync
+          Protocol</a
+        >
+        <div class="navlinks">
+          <a href="#features">Features</a><a href="#start">Quickstart</a
+          ><a href="#downloads">Downloads</a
+          ><a href="https://github.com/mallicka/google-drive-protocol#readme"
+            >Docs <svg><use href="#out" /></svg
+          ></a>
+        </div>
+        <a class="git" href="https://github.com/mallicka/google-drive-protocol"
+          >GitHub <svg><use href="#out" /></svg
+        ></a>
+      </nav>
+    </header>
+    <main>
+      <div class="hero wrap">
+        <div class="headline">
+          <a class="tag" href="#downloads"
+            ><span></span>V0.8.0 &nbsp; / &nbsp; MIT LICENSE</a
+          >
+          <h1>Google Drive sync<br />for <em>local-first apps.</em></h1>
+          <p>
+            Give users version history, shared folders and encrypted backups in
+            their own Drive. Add the SDK to a web app without running a server.
+          </p>
+          <div class="buttons">
+            <a href="#start" class="cta primary"
+              >Get started <svg><use href="#arrow" /></svg></a
+            ><a
+              href="https://github.com/mallicka/google-drive-protocol/blob/master/PROTOCOL.md"
+              class="cta"
+              >Read the protocol <svg><use href="#out" /></svg
+            ></a>
+          </div>
+        </div>
+        <figure>
+          <div class="movie">
+            <video
+              playsinline
+              controls
+              preload="none"
+              poster="cover.svg"
+              width="1920"
+              height="1080"
+              aria-label="Kardex backup and restore walkthrough"
+              src="drive-sync.mp4"
+            ></video>
+            <button
+              id="play"
+              hidden
+              aria-label="Play the 42-second Kardex launch video"
+            >
+              <span class="playicon"
+                ><svg viewBox="0 0 24 24">
+                  <path
+                    d="M6 4a1.4 1.4 0 0 1 2.1-1.2l14 8a1.4 1.4 0 0 1 0 2.4l-14 8A1.4 1.4 0 0 1 6 20Z"
+                  /></svg></span
+              ><span class="moviebar">Watch the Kardex demo <b>0:42</b></span>
+            </button>
+          </div>
+          <figcaption>
+            <details>
+              <summary>Video transcript</summary>
+              <p>
+                In Kardex, a French flashcard reads “tout à fait,” meaning
+                “absolutely.” Add the browser SDK and configure the app’s
+                storage. Kardex uses IndexedDB and OPFS for its decks and media.
+                Connect Google Drive and back up four notes. After deleting the
+                first note, sync again. Version 2 has three notes. Auto-sync can
+                check every 5 to 300 minutes while the app is open and skip
+                unchanged data. Choose Restore on version 1 and confirm
+                replacement of local data. All four notes return. The demo uses
+                simulated Google Drive responses.
+              </p>
+            </details>
+            <a href="drive-sync.mp4" download
+              >Download MP4 <svg><use href="#download" /></svg
+            ></a>
+          </figcaption>
+        </figure>
+      </div>
+      <section id="start" class="wrap intro">
+        <div class="setup">
+          <div class="kicker">Quickstart</div>
+          <h2>Add the SDK.</h2>
+          <p id="guide">
+            Load the script and point the widget at the key your app already
+            uses in localStorage.
+          </p>
+          <p>
+            Enable the Drive API and register your app’s origin with a Google
+            OAuth Web client. Use only the public client ID in the browser.
+          </p>
+          <a
+            id="guideLink"
+            class="textlink"
+            href="https://github.com/mallicka/google-drive-protocol/blob/master/DEPLOYMENT.md"
+            >Google setup guide <svg><use href="#arrow" /></svg
+          ></a>
+        </div>
+        <div class="editor">
+          <div class="bar">
+            <div class="tabs" role="group" aria-label="Integration">
+              <button aria-pressed="true">HTML</button
+              ><button aria-pressed="false">React</button
+              ><button aria-pressed="false">IndexedDB</button
+              ><button aria-pressed="false">Encrypted</button>
+            </div>
+            <button class="copy" aria-label="Copy code">
+              <svg><use href="#copyicon" /></svg><span>Copy</span>
+            </button>
+          </div>
+          <pre tabindex="0"><code id="code"></code></pre>
+          <div class="info">
+            <span id="syntax">index.html</span
+            ><span role="status" id="status">SDK v0.8.0</span>
+          </div>
+        </div>
+      </section>
+      <section id="features" class="wrap">
+        <div class="kicker">Features</div>
+        <h2>What happens when you sync?</h2>
+        <div class="features">
+          <article>
+            <svg viewBox="0 0 24 24">
+              <path d="M3 12a9 9 0 1 0 2-6L3 8m0-5v5h5m4 0v5l3 2" />
+            </svg>
+            <h3>Restore a version</h3>
+            <p>
+              Keep ten snapshots by default. Pick a revision by date, then
+              confirm before replacing local data. Reuse unchanged attachments
+              across backups.
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M21 10a9 9 0 0 0-15-5L3 8m0-6v6h6m-6 6a9 9 0 0 0 15 5l3-3m0 6v-6h-6"
+              />
+            </svg>
+            <h3>Skip unchanged data</h3>
+            <p>
+              Set an interval from 5 minutes to 5 hours. Checks run while the
+              app is active and connected. Conflicting edits pause sync for a
+              decision.
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
+              />
+              <path d="M8 13h8m-3-3 3 3-3 3" />
+            </svg>
+            <h3>Share a Drive folder</h3>
+            <p>
+              Choose a shared AppSync folder through Picker or a link. Viewers
+              can restore. Editors can also upload with the right Google grant.
+              <a href="https://github.com/mallicka/google-drive-protocol#readme"
+                >Check permissions</a
+              >
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 24 24">
+              <rect x="4" y="10" width="16" height="12" rx="3" />
+              <path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v3" />
+            </svg>
+            <h3>Encrypt before upload</h3>
+            <p>
+              Opt in to AES-256-GCM with a passphrase or compatible passkey.
+              Save an offline recovery code. Local data stays unchanged.
+              <a
+                href="https://github.com/mallicka/google-drive-protocol/blob/master/ENCRYPTION.md"
+                >Preview limits</a
+              >
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 24 24">
+              <ellipse cx="12" cy="5" rx="9" ry="3" />
+              <path d="M3 5v14c0 4 18 4 18 0V5M3 12c0 4 18 4 18 0" />
+            </svg>
+            <h3>Keep your storage</h3>
+            <p>
+              Sync a localStorage key, IndexedDB stores and OPFS files, or
+              connect your own export and import functions.
+              <a
+                href="https://github.com/mallicka/google-drive-protocol/blob/master/README2.md"
+                >Adapter recipes</a
+              >
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 24 24">
+              <circle cx="8" cy="15" r="5" />
+              <path d="m12 11 9-9m-6 6 3 3m0-6 3 3" />
+            </svg>
+            <h3>Remember sign-in</h3>
+            <p>
+              Start with browser-only Google consent. For persistent sessions,
+              deploy a self-hosted OAuth broker or Supabase integration.
+              <a
+                href="https://github.com/mallicka/google-drive-protocol/blob/master/OAUTH-BACKEND.md"
+                >Auth guide</a
+              >
+            </p>
+          </article>
+        </div>
+      </section>
+      <section class="wrap" id="downloads">
+        <div class="kicker">Downloads &nbsp; / &nbsp; v0.8.0</div>
+        <h2>Choose your starting point.</h2>
+        <div class="files">
+          <a download href="drive-sync-protocol-browser-0.8.0.zip"
+            ><strong>Browser SDK</strong
+            ><span>HTML demo and browser scripts</span
+            ><b
+              >ZIP <svg><use href="#download" /></svg></b
+          ></a>
+          <a download href="drive-sync-protocol-0.8.0.tgz"
+            ><strong>npm package</strong
+            ><span>ES modules, React and TypeScript</span
+            ><b
+              >TGZ <svg><use href="#download" /></svg></b
+          ></a>
+          <a download href="drive-sync-protocol-skill-0.8.0.zip"
+            ><strong>AI integration skill</strong
+            ><span>SDK, guides and deployment checks</span
+            ><b
+              >ZIP <svg><use href="#download" /></svg></b
+          ></a>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="./"
+        ><img src="mark.svg" width="27" height="27" alt="" />Drive Sync
+        Protocol</a
+      ><a
+        href="https://github.com/mallicka/google-drive-protocol/blob/master/LICENSE"
+        >MIT license</a
+      ><a href="https://github.com/mallicka/google-drive-protocol"
+        >GitHub <svg><use href="#out" /></svg
+      ></a>
+    </footer>
+  </body>
+</html>

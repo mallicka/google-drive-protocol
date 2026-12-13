@@ -64,8 +64,7 @@ test("portable references resolve and all example CDN tags match the published S
         assert.ok(headings.includes(anchor), path + " → " + target);
       }
     }
-    // Snippets are independent pages. Never combine a self-hosted encryption
-    // example with the published plaintext SDK in a different snippet.
+    // Scan each HTML example independently, as a consumer would use it.
     for (const [i, match] of [
       ...doc.matchAll(/```html\s+([\s\S]*?)```/g),
     ].entries())
@@ -81,7 +80,7 @@ test("portable references resolve and all example CDN tags match the published S
   assert.equal(result.status, 0, result.stderr);
   writeFileSync(
     join(dir, "sample.html"),
-    read("examples/index.html") +
+    read("examples/index.html").replaceAll("/v0.8.0/", "/v0.6.0/") +
       "<drive-sync-encrypted></drive-sync-encrypted>",
   );
   assert.equal(

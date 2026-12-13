@@ -1,0 +1,22 @@
+<template>
+<style>#root{position:absolute;inset:0;overflow:hidden}</style>
+<div id="root" data-composition-id="hook" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap><div class="intro" style="position:absolute;left:200px;top:248px">
+<div class="label">Kardex &nbsp; / &nbsp; 04 notes</div><h1 style="margin-top:40px">Deleted<br>a card?</h1>
+<h2 class="answer" style="color:var(--blue);margin-top:42px">Get it back.</h2></div>
+<div class="stack" style="position:absolute;left:974px;top:301px;width:717px;height:464px">
+<div class="paper" style="position:absolute;inset:0;transform:rotate(-10deg);background:#91b6ff"></div>
+<div class="paper" style="position:absolute;inset:0;transform:rotate(-4deg);background:#d7e6ff"></div>
+<div class="face paper light" style="position:absolute;inset:0;padding:70px">
+<div style="font:32px Plex">FR &nbsp; → &nbsp; EN</div><h2 style="margin:62px 0 26px;font-size:98px">tout à fait</h2><div class="note">absolutely / completely</div></div></div></div>
+<script>
+const tl=gsap.timeline({paused:true,defaults:{ease:"power3.out",duration:.52}});
+const rise=(s,t=0)=>tl.fromTo(s,{y:60,opacity:0},{y:0,opacity:1,stagger:.08},t);
+const move=(s,x,y,t,d=.56)=>tl.to(s,{x,y,duration:d,ease:"power3.inOut"},t);
+const tap=(s,t)=>tl.to(s,{scale:.78,duration:.1,yoyo:true,repeat:1},t-.1);
+tl.fromTo(".stack",{scale:.85,rotation:0},{scale:1,rotation:6,duration:.78},0);
+tl.to(".face",{y:875,rotation:22,ease:"power3.in",duration:.55},1.35);
+rise(".answer",2);tl.to(".face",{y:0,rotation:0,duration:.71,ease:"back.out(1.4)"},2.33);
+tl.to(".stack",{x:-405,scale:4.5,duration:.5,ease:"power3.in"},3.55);
+window.__timelines["hook"]=tl;
+</script>
+</template>

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-composition-variables='[{"id":"ink","type":"color","label":"Ink","default":"#091633"},{"id":"blue","type":"color","label":"Cobalt","default":"#224ee9"}]'><head>
+<meta charset="utf-8"><meta name="viewport" content="width=1920,height=1080"><title>Drive Sync Protocol • The missing card</title>
+<script src="assets/gsap.min.js"></script>
+<style>
+@font-face{font-family:Manrope;src:url("assets/manrope.woff2");font-weight:200 800}
+@font-face{font-family:Plex;src:url("assets/plex.woff2")}
+*{margin:0;box-sizing:border-box}
+:root{--ink:#091633;--blue:#224ee9;--paper:#f5f8ff}
+body{font:800 42px Manrope,sans-serif;color:var(--ink);background:var(--paper)}
+#main{overflow:hidden;position:relative;width:1920px;height:1080px}
+h1,h2{font-weight:800;letter-spacing:-.06em;line-height:1.075}h1{font-size:132px} h2{font-size:89px}
+em{font-style:normal;color:var(--blue)}
+.label,pre{font:500 31px Plex,monospace;letter-spacing:-.03em}
+.label{letter-spacing:.035em;text-transform:uppercase;color:var(--blue)}
+.paper{background:white;border-radius:38px;overflow:hidden;box-shadow:0 32px 78px #16306724,0 5px 12px #10235012}
+.cursor{position:absolute;top:0;left:0;z-index:12;transform-origin:10px 9px}
+.screen{position:absolute;overflow:hidden;background:white;border-radius:32px;box-shadow:0 28px 64px #05164230}
+.screen img{position:absolute;max-width:none;display:block}
+.side{position:absolute;left:194px;top:270px;width:690px}
+.side h2{margin:31px 0 44px}
+.note{font-size:39px;font-weight:600;letter-spacing:-.03em;line-height:1.37}
+.light{color:white;background:var(--blue)}
+.sim{position:absolute;bottom:98px;left:192px;font:500 29px Plex,monospace}
+</style></head>
+<body><div id="main" data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="42">
+<div id="hook" class="clip" data-composition-id="hook" data-composition-src="compositions/hook.html" data-start="0" data-duration="4" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<div id="install" class="clip" data-composition-id="install" data-composition-src="compositions/install.html" data-start="4" data-duration="6" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<div id="app" class="clip" data-composition-id="app" data-composition-src="compositions/app.html" data-start="10" data-duration="5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<div id="backup" class="clip" data-composition-id="backup" data-composition-src="compositions/backup.html" data-start="15" data-duration="7" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<div id="loss" class="clip" data-composition-id="loss" data-composition-src="compositions/loss.html" data-start="22" data-duration="4" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<div id="history" class="clip" data-composition-id="history" data-composition-src="compositions/history.html" data-start="26" data-duration="5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<div id="recover" class="clip" data-composition-id="recover" data-composition-src="compositions/recover.html" data-start="31" data-duration="6" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<div id="end" class="clip" data-composition-id="end" data-composition-src="compositions/end.html" data-start="37" data-duration="5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+<audio id="score" class="clip" data-start="0" data-duration="42" data-track-index="0" data-volume="1" src="assets/score.m4a"></audio></div>
+<script>window.__timelines=window.__timelines||{};window.__timelines.main=gsap.timeline({paused:true});</script>
+</body></html>

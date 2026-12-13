@@ -1,4 +1,4 @@
-# Encrypted Drive backups · 0.8.0 local preview
+# Encrypted Drive backups · 0.8.0 preview
 
 Use sample data first. This preview protects backup contents on Drive. It does not encrypt the app's local storage or defend an unlocked page against malicious scripts. It has not had an independent security review. Do not rely on this preview as the security boundary for a password manager, patient records or regulated financial data.
 
@@ -19,16 +19,17 @@ New libraries use a random 256-bit master key. Each enabled method can independe
 
 ## HTML
 
-Use the main browser script from the **downloaded 0.8.0 package**. The public 0.6.0 CDN build has no backup encryption and will ignore unfamiliar engine options. Do not mix releases. The dedicated element below stays inactive if only the older script loads.
+Use the 0.8.0 CDN script below or self-host the matching build. The earlier 0.6.0 script cannot encrypt backups. Do not mix releases. The dedicated element below stays inactive if only the older script loads.
 
 ```html
-<script src="/vendor/drive-sync.min.js"></script>
+<script src="https://drive-sync-protocol.vercel.app/v0.8.0/drive-sync.min.js"
+  integrity="sha384-QXTt6Ule5HDwT9xThU7mSf7Lg3fu5Tuv19pPzugYkvf06yjefixzKBytHq8LgZYu" crossorigin="anonymous"></script>
 <drive-sync-encrypted app-name="Notebook" storage-key="notebook.v1"
   client-id="YOUR_WEB_CLIENT_ID.apps.googleusercontent.com">
 </drive-sync-encrypted>
 ```
 
-Copy `dist/drive-sync.min.js` to the site's public `vendor/` directory and keep license notices. Use the Google setup above. The encrypted widget also accepts the other widget options, including broker and Supabase configuration. Supply an encryption-enabled engine for strict schemas or custom storage. See [the demo](examples/encrypted.html).
+To self-host, change the script URL and copy `dist/drive-sync.min.js` to the site's public `vendor/` directory and keep license notices. Use the Google setup above. The encrypted widget also accepts the other widget options, including broker and Supabase configuration. Supply an encryption-enabled engine for strict schemas or custom storage. See [the demo](examples/encrypted.html).
 
 1. Choose **Use passphrase** or **Use existing passkey**. Create a new backup passkey only for a new library. Use a secure context such as HTTPS or localhost. Passkeys created by the demo belong to its relying party. The PRF extension requires authenticator support and local user verification. Unsupported or cancelled operations leave the existing setup unchanged.
 2. Connect to Google. The widget verifies the selected key when reading an existing manifest. On a new library, the first successful backup establishes the key. The widget cannot detect a typo for a new library beyond requiring confirmation.

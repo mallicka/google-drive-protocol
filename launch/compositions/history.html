@@ -1,0 +1,16 @@
+<template>
+<style>#root{position:absolute;inset:0;overflow:hidden}</style>
+<div id="root" data-composition-id="history" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap><div class="light" style="position:absolute;inset:0"></div><div class="side" style="top:214px;color:white"><div class="label" style="color:white">05 &nbsp; / &nbsp; Auto-sync</div>
+<h2>Sync again.<br>Keep both.</h2><div class="note">Check for changes every<br>5 to 300 minutes while<br>the app is open.</div>
+<div class="skip note" style="margin-top:36px;color:#dfedff">Unchanged data skips<br>the upload.</div></div>
+<div class="screen versions" style="left:965px;top:127px;width:741px;height:822px"><img src="assets/history.png" style="width:1860px;left:-560px;top:-253px"><img class="on" src="assets/schedule.png" style="width:1860px;left:-560px;top:-253px"></div><svg class="cursor" width="86" height="95" viewBox="0 0 86 95"><path d="M9 6L72 53 44 56 61 82 46 90 30 62 9 79Z" fill="#091633" stroke="#fff" stroke-width="6" stroke-linejoin="round"/></svg></div>
+<script>
+const tl=gsap.timeline({paused:true,defaults:{ease:"power3.out",duration:.52}});
+const rise=(s,t=0)=>tl.fromTo(s,{y:60,opacity:0},{y:0,opacity:1,stagger:.08},t);
+const move=(s,x,y,t,d=.56)=>tl.to(s,{x,y,duration:d,ease:"power3.inOut"},t);
+const tap=(s,t)=>tl.to(s,{scale:.78,duration:.1,yoyo:true,repeat:1},t-.1);
+rise(".side");rise(".versions",.09);gsap.set(".cursor",{x:1560,y:739});move(".cursor",1002,342,1.06,.78);tap(".cursor",2);
+gsap.set(".on",{autoAlpha:0});tl.set(".on",{autoAlpha:1},2);rise(".skip",2.42);move(".cursor",1680,865,2.75);tl.to(".cursor",{autoAlpha:0},3.5);
+window.__timelines["history"]=tl;
+</script>
+</template>

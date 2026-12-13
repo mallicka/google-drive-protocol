@@ -148,14 +148,14 @@ function preflight() {
         const sri = driveSyncCDN.integrity[src[2]];
         const version = driveSyncCDN.version;
         if (
-          version === "0.6.0" &&
+          src[1] === "0.6.0" &&
           /<drive-sync-encrypted\b|<drive-sync\b[^>]*\bencryption\s*=/i.test(
             body,
           )
         )
           warn(
             file,
-            "The published SDK cannot encrypt backups. Self-host the encryption preview.",
+            "Version 0.6.0 cannot encrypt backups. Upgrade to 0.8.0.",
           );
         if (
           src[1] !== version ||

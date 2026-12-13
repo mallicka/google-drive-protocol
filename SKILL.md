@@ -11,7 +11,7 @@ Resolve links and helper paths relative to this skill. Edit the target app in it
 
 ## Encryption decision
 
-If the user asks for privacy, passkeys or encrypted backups, read [encryption and recovery](ENCRYPTION.md) first. Use the downloadable 0.8.0 SDK or self-host its browser script. The pinned public 0.6.0 scripts below do **not** support backup encryption. Never let a missing key, unavailable extension or older SDK silently select plaintext. Use `<drive-sync-encrypted>` or `encryption: "required"` and verify `engine.encrypted` before connecting. Keep secrets out of markup and persistent app data. For new encrypted libraries, offer **Manage backup keys** after the first backup. Confirm an offline recovery code before activation. Never ask users to send a code, phrase or PRF result to an assistant. For custom UI use the [key management API](ENCRYPTION.md#manage-unlock-methods). Test a fresh session with only the code and Drive access, replace the phrase, then restore an older revision with its attachments. Verify that key changes leave the history and object IDs intact. Test wrong-key rejection and lock with disposable records. Preserve 0.7 libraries in their original format. Key replacement cannot revoke previously copied keys and manifests. Keep plaintext exports separate. Do not present this preview as audited protection for regulated data.
+If the user asks for privacy, passkeys or encrypted backups, read [encryption and recovery](ENCRYPTION.md) first. Use the pinned 0.8.0 CDN below or self-host the matching SDK. Never let a missing key, unavailable extension or older SDK silently select plaintext. Use `<drive-sync-encrypted>` or `encryption: "required"` and verify `engine.encrypted` before connecting. Keep secrets out of markup and persistent app data. For new encrypted libraries, offer **Manage backup keys** after the first backup. Confirm an offline recovery code before activation. Never ask users to send a code, phrase or PRF result to an assistant. For custom UI use the [key management API](ENCRYPTION.md#manage-unlock-methods). Test a fresh session with only the code and Drive access, replace the phrase, then restore an older revision with its attachments. Verify that key changes leave the history and object IDs intact. Test wrong-key rejection and lock with disposable records. Preserve 0.7 libraries in their original format. Key replacement cannot revoke previously copied keys and manifests. Keep plaintext exports separate. Do not present this preview as audited protection for regulated data.
 
 ## 1. Discover the real persistence boundary
 
@@ -37,8 +37,8 @@ For a bundler copy the included `drive-sync-protocol-0.8.0.tgz` into the **app's
 For a single HTML file use this exact script and adapt the key and app name. Omit `client-id` only for browser auth if users will supply their own ID. To mirror raw strings, replace `storage-key` with `key-prefix="notes:"`. Never use both.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.6.0/drive-sync.min.js"
-  integrity="sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ"
+<script src="https://drive-sync-protocol.vercel.app/v0.8.0/drive-sync.min.js"
+  integrity="sha384-QXTt6Ule5HDwT9xThU7mSf7Lg3fu5Tuv19pPzugYkvf06yjefixzKBytHq8LgZYu"
   crossorigin="anonymous"></script>
 <drive-sync id="drive" app-name="Notes" storage-key="notes.v1"></drive-sync>
 ```

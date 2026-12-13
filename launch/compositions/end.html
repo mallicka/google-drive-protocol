@@ -1,0 +1,17 @@
+<template>
+<style>#root{position:absolute;inset:0;overflow:hidden}</style>
+<div id="root" data-composition-id="end" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap><div style="position:absolute;inset:0;display:grid;place-content:center;justify-items:center">
+<div class="brand" style="display:flex;gap:25px;align-items:center;letter-spacing:-.055em;font-size:63px"><svg width="80" height="80" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#224ee9"/><path d="M14 30 24 14H49L40 30H14Z" fill="white"/><path d="M15 50 24 34H50L40 50H15Z" fill="#adceff"/></svg>Drive Sync Protocol</div>
+<h2 style="margin:56px 0 42px">Your app. <em>Their Drive.</em></h2>
+<div class="note">Explore shared folders, encrypted backups and the SDK.</div>
+<div class="label url" style="text-transform:none;letter-spacing:0;margin-top:82px;font-size:37px">github.com/mallicka/google-drive-protocol</div></div></div>
+<script>
+const tl=gsap.timeline({paused:true,defaults:{ease:"power3.out",duration:.52}});
+const rise=(s,t=0)=>tl.fromTo(s,{y:60,opacity:0},{y:0,opacity:1,stagger:.08},t);
+const move=(s,x,y,t,d=.56)=>tl.to(s,{x,y,duration:d,ease:"power3.inOut"},t);
+const tap=(s,t)=>tl.to(s,{scale:.78,duration:.1,yoyo:true,repeat:1},t-.1);
+tl.fromTo(".brand",{scale:.65,y:105},{scale:1,y:0,duration:.69,ease:"back.out(1.25)"},0);
+rise("h2",.54);rise(".note",.9);rise(".url",1.36);tl.fromTo(".brand svg",{rotation:-12},{rotation:0,duration:.64},.08);
+window.__timelines["end"]=tl;
+</script>
+</template>

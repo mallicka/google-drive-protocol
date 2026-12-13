@@ -1,0 +1,23 @@
+<template>
+<style>#root{position:absolute;inset:0;overflow:hidden}</style>
+<div id="root" data-composition-id="recover" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap><div class="side"><div class="label">06 &nbsp; / &nbsp; Restore</div><h2>Go back to<br><em>version 1.</em></h2><div class="note">Review the warning before replacing local data.</div></div>
+<div class="screen restore" style="left:957px;top:185px;width:746px;height:704px">
+<img src="assets/history.png" style="width:1872px;left:-563px;top:-350px">
+<img class="ask" src="assets/confirm.png" style="width:1872px;left:-563px;top:-278px">
+<img class="restored" src="assets/restored.png" style="width:1872px;left:-563px;top:-350px"></div>
+<div class="returned" style="position:absolute;inset:0;background:#dfebff">
+<h2 style="position:absolute;top:210px;left:196px">All <em>four notes</em> are back.</h2>
+<div class="screen" style="left:192px;top:381px;width:1536px;height:466px"><img src="assets/again.png" style="width:2232px;left:-170px;top:-361px"></div></div><svg class="cursor" width="86" height="95" viewBox="0 0 86 95"><path d="M9 6L72 53 44 56 61 82 46 90 30 62 9 79Z" fill="#091633" stroke="#fff" stroke-width="6" stroke-linejoin="round"/></svg></div>
+<script>
+const tl=gsap.timeline({paused:true,defaults:{ease:"power3.out",duration:.52}});
+const rise=(s,t=0)=>tl.fromTo(s,{y:60,opacity:0},{y:0,opacity:1,stagger:.08},t);
+const move=(s,x,y,t,d=.56)=>tl.to(s,{x,y,duration:d,ease:"power3.inOut"},t);
+const tap=(s,t)=>tl.to(s,{scale:.78,duration:.1,yoyo:true,repeat:1},t-.1);
+gsap.set(".cursor",{x:1360,y:537});move(".cursor",1597,819,.1,.68);tap(".cursor",.9);
+tl.set(".ask,.restored,.returned",{autoAlpha:0},0);tl.set(".ask",{autoAlpha:1},.9);
+move(".cursor",1460,719,1.6,.59);tap(".cursor",2.5);tl.set(".restored",{autoAlpha:1},2.5);tl.to(".cursor",{autoAlpha:0},2.8);
+tl.set(".side,.restore",{autoAlpha:0},4.22);tl.fromTo(".returned",{y:1080,autoAlpha:1},{y:0,autoAlpha:1,duration:.49,ease:"power3.inOut",immediateRender:false},3.72);
+tl.fromTo(".returned .screen",{scale:.91},{scale:1,duration:.64},4.02);
+window.__timelines["recover"]=tl;
+</script>
+</template>

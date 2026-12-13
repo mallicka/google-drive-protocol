@@ -77,9 +77,9 @@
     }
   },
   "driveSyncCDN": {
-    "version": "0.6.0",
+    "version": "0.8.0",
     "integrity": {
-      "drive-sync.min.js": "sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ",
+      "drive-sync.min.js": "sha384-QXTt6Ule5HDwT9xThU7mSf7Lg3fu5Tuv19pPzugYkvf06yjefixzKBytHq8LgZYu",
       "drive-sync-supabase.min.js": "sha384-zFaDdi3xjENQgbPB+QTLvUyWvbioi/m5hvPyYUCZvp5zqn3jhJICr5nSD50LgnP8"
     }
   }

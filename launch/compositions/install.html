@@ -1,0 +1,25 @@
+<template>
+<style>#root{position:absolute;inset:0;overflow:hidden}</style>
+<div id="root" data-composition-id="install" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap><div class="light" style="position:absolute;inset:0;padding:136px 195px">
+<div class="label" style="color:white">Drive Sync Protocol &nbsp; / &nbsp; 01</div>
+<h2 style="margin:20px 0 50px">Add sync to a local app.</h2>
+<div class="paper codebox" style="background:var(--ink);padding:52px 66px">
+<pre style="font-size:34px;line-height:1.65;color:#fbfcff"><span style="color:#adceff">index.html</span>
+
+<span class="ln">&lt;script src=<span style="color:#94f9d4">"https://drive-sync-protocol.vercel.app/</span></span>
+<span class="ln"><span style="color:#94f9d4">v0.8.0/drive-sync.min.js"</span>&gt;&lt;/script&gt;</span>
+
+<span class="ln">&lt;<b style="color:#a8c8ff">drive-sync</b> app-name=<span style="color:#94f9d4">"Notes"</span> storage-key=<span style="color:#94f9d4">"notes.v1"</span>&gt;</span>
+<span class="ln">&lt;/<b style="color:#a8c8ff">drive-sync</b>&gt;</span></pre></div>
+<div class="how note" style="margin:40px 0">Enter your OAuth Web client ID.</div></div></div>
+<script>
+const tl=gsap.timeline({paused:true,defaults:{ease:"power3.out",duration:.52}});
+const rise=(s,t=0)=>tl.fromTo(s,{y:60,opacity:0},{y:0,opacity:1,stagger:.08},t);
+const move=(s,x,y,t,d=.56)=>tl.to(s,{x,y,duration:d,ease:"power3.inOut"},t);
+const tap=(s,t)=>tl.to(s,{scale:.78,duration:.1,yoyo:true,repeat:1},t-.1);
+rise("h2",.04);rise(".codebox",.2);
+tl.fromTo(".ln",{opacity:0},{opacity:1,stagger:.36,duration:.26},.55);rise(".how",2.91);
+tl.to(".codebox",{x:70,duration:.32,ease:"power2.in"},5.7)
+window.__timelines["install"]=tl;
+</script>
+</template>

@@ -10,7 +10,7 @@ Choose one backend per app. Both support the HTML widget, custom adapters, React
 
 **Why two public IDs are insufficient.** Supabase JS needs a [publishable key](https://supabase.com/docs/guides/api/api-keys) in addition to a project URL or reference. Supabase refreshes its app session and [leaves provider token renewal to the application](https://supabase.com/docs/guides/auth/social-login#provider-tokens). The Edge Function handles a separate Google [offline authorization code flow](https://developers.google.com/identity/protocols/oauth2/web-server). A Supabase Google login provider is optional. Google refresh tokens never enter the page.
 
-The broker protects OAuth credentials. [Backup encryption](ENCRYPTION.md) uses a separate local key and requires an unlock after reload. For encrypted apps self-host the 0.8.0 scripts in place of the published 0.6.0 examples here.
+The broker protects OAuth credentials. [Backup encryption](ENCRYPTION.md) uses a separate local key and requires an unlock after reload. The 0.8.0 scripts below also support encrypted backups.
 
 ## Common setup
 
@@ -45,8 +45,8 @@ server: {
 A single HTML page can use the main bundle alone.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.6.0/drive-sync.min.js"
-  integrity="sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ" crossorigin="anonymous"></script>
+<script src="https://drive-sync-protocol.vercel.app/v0.8.0/drive-sync.min.js"
+  integrity="sha384-QXTt6Ule5HDwT9xThU7mSf7Lg3fu5Tuv19pPzugYkvf06yjefixzKBytHq8LgZYu" crossorigin="anonymous"></script>
 <drive-sync app-name="Notes" storage-key="notes"
   client-id="YOUR_WEB_CLIENT_ID.apps.googleusercontent.com"
   broker-url="/drive-auth"></drive-sync>
@@ -98,10 +98,10 @@ Enable [anonymous sign-ins](https://supabase.com/docs/guides/auth/auth-anonymous
 Load the add-on first so it is ready when the custom element upgrades. It bundles Supabase JS and creates a persistent client. For local testing replace `supabase-project` with `supabase-url="http://127.0.0.1:57421"`.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.6.0/drive-sync-supabase.min.js"
+<script src="https://drive-sync-protocol.vercel.app/v0.8.0/drive-sync-supabase.min.js"
   integrity="sha384-zFaDdi3xjENQgbPB+QTLvUyWvbioi/m5hvPyYUCZvp5zqn3jhJICr5nSD50LgnP8" crossorigin="anonymous"></script>
-<script src="https://drive-sync-protocol.vercel.app/v0.6.0/drive-sync.min.js"
-  integrity="sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ" crossorigin="anonymous"></script>
+<script src="https://drive-sync-protocol.vercel.app/v0.8.0/drive-sync.min.js"
+  integrity="sha384-QXTt6Ule5HDwT9xThU7mSf7Lg3fu5Tuv19pPzugYkvf06yjefixzKBytHq8LgZYu" crossorigin="anonymous"></script>
 <drive-sync app-name="Notes" storage-key="notes"
   client-id="YOUR_WEB_CLIENT_ID.apps.googleusercontent.com"
   supabase-project="YOUR_PROJECT_REF" supabase-key="sb_publishable_..."
