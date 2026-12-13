@@ -1,0 +1,39 @@
+{
+  "name": "drive-sync-protocol",
+  "version": "0.1.1",
+  "description": "Local-first Google Drive sync with versioned ZIP snapshots for browser apps",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./drive-sync.min.js": "./dist/drive-sync.min.js"
+  },
+  "unpkg": "dist/drive-sync.min.js",
+  "jsdelivr": "dist/drive-sync.min.js",
+  "files": [
+    "dist",
+    "SKILL.md",
+    "PROTOCOL.md",
+    "examples/index.html",
+    "THIRD_PARTY_LICENSES.txt"
+  ],
+  "scripts": {
+    "build": "tsc && node scripts/build.mjs",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "demo": "npm run build && node --env-file-if-exists=.env.local scripts/serve.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.2.9",
+    "fflate": "^0.8.4",
+    "prettier": "^3.10.2",
+    "typescript": "5.9",
+    "zod": "^4.6.7"
+  }
+}

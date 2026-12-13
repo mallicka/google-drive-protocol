@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fieldnotes · Drive Sync demo</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: #213536;
+        background: #f6f6f0;
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+      }
+      main,
+      header,
+      footer {
+        width: min(1080px, 92%);
+        margin: auto;
+      }
+      header,
+      .row,
+      footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      header {
+        padding: 24px 0;
+        border-bottom: 1px solid #d6ddd5;
+      }
+      strong {
+        font-size: 19px;
+        letter-spacing: -0.7px;
+      }
+      svg {
+        vertical-align: middle;
+      }
+      small,
+      footer,
+      .muted {
+        font-size: 13px;
+        color: #526764;
+      }
+      .pill {
+        border-radius: 40px;
+        padding: 6px 13px;
+        font-size: 13px;
+        background: #e1eae3;
+      }
+      .pill:before {
+        content: "";
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        background: #288265;
+        border-radius: 50%;
+        margin-right: 8px;
+      }
+      h1 {
+        font:
+          normal clamp(38px, 6vw, 60px)/1.1 Georgia,
+          serif;
+        letter-spacing: -2px;
+        margin: 48px 0 12px;
+      }
+      p {
+        margin: 0 0 20px;
+      }
+      h2 {
+        font-size: 17px;
+        letter-spacing: -0.35px;
+        margin: 0;
+      }
+      section {
+        border: 1px solid #d6ddd5;
+        border-radius: 18px;
+        background: #fffefa;
+        box-shadow: 0 3px 6px #183f3105;
+        overflow: hidden;
+      }
+      article {
+        display: grid;
+        grid-template-columns: 1.5fr 1fr;
+        gap: 24px;
+        margin: 32px 0 22px;
+      }
+      aside {
+        display: grid;
+        gap: 18px;
+        align-content: start;
+      }
+      aside section,
+      .pad {
+        padding: 24px;
+      }
+      .editor {
+        display: flex;
+        flex-direction: column;
+      }
+      .editor .row {
+        padding: 18px 24px;
+        border-bottom: 1px solid #e2e8e1;
+      }
+      .editor .row:last-child {
+        border-top: 1px solid #e2e8e1;
+        border-bottom: 0;
+      }
+      textarea {
+        width: 100%;
+        padding: 0 30px;
+        margin: 28px 0;
+        flex: 1;
+        min-height: 330px;
+        background: repeating-linear-gradient(
+          transparent 0 34px,
+          #e6ebe3 34px 35px
+        );
+        border: 0;
+        resize: vertical;
+        color: #1c3f3c;
+        font:
+          20px/35px Georgia,
+          serif;
+      }
+      textarea:focus {
+        outline: none;
+      }
+      .editor:focus-within {
+        border-color: #709789;
+      }
+      button,
+      input {
+        font: inherit;
+        border-radius: 9px;
+        border: 1px solid #c9d4cc;
+        background: white;
+        padding: 10px 13px;
+        color: inherit;
+        min-width: 0;
+      }
+      button {
+        cursor: pointer;
+        font-weight: 550;
+        font-size: 14px;
+      }
+      button:hover {
+        background: #e7f0ec;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: wait;
+      }
+      button.primary {
+        background: #106754;
+        color: white;
+        border-color: #106754;
+      }
+      button.primary:hover {
+        background: #084838;
+      }
+      input {
+        width: 100%;
+        margin: 7px 0 12px;
+        font-size: 14px;
+      }
+      label {
+        display: block;
+        margin-top: 16px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      a {
+        color: #106754;
+      }
+      .wide {
+        width: 100%;
+      }
+      #message {
+        font-size: 14px;
+        margin: 16px 0 0;
+        overflow-wrap: anywhere;
+      }
+      #message.error {
+        color: #a12d1c;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 16px;
+        flex-wrap: wrap;
+      }
+      .actions button {
+        flex: auto;
+      }
+      .plain {
+        background: transparent;
+        border: none;
+        font-size: 13px;
+        color: #106754;
+        padding: 4px;
+      }
+      #list {
+        margin-top: 16px;
+        max-height: 260px;
+        overflow: auto;
+      }
+      #list .row {
+        border-top: 1px solid #e2e8e1;
+        padding: 12px 0;
+        font-size: 13px;
+        flex-wrap: wrap;
+      }
+      #list button {
+        padding: 6px 10px;
+        font-size: 13px;
+      }
+      footer {
+        padding: 0 0 32px;
+        flex-wrap: wrap;
+      }
+      dialog {
+        width: min(420px, 94%);
+        border: 0;
+        border-radius: 15px;
+        color: inherit;
+        padding: 26px;
+      }
+      dialog::backdrop {
+        background: #123a3660;
+      }
+      dialog h2 {
+        margin-bottom: 12px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 760px) {
+        article {
+          grid-template-columns: 1fr;
+          gap: 16px;
+          margin-top: 22px;
+        }
+        h1 {
+          margin-top: 30px;
+        }
+        textarea {
+          min-height: 210px;
+          padding: 0 18px;
+        }
+        .editor .row,
+        aside section {
+          padding: 16px;
+        }
+        header {
+          padding: 16px 0;
+        }
+        header small {
+          display: none;
+        }
+      }
+    </style>
+    <script
+      src="https://drive-sync-protocol.vercel.app/v0.1.1/drive-sync.min.js"
+      integrity="sha384-Tk4pxl3E4u8+fZk8N0M8lk1j5jCXnowhcAPKLHvy3uw2RlBehKhC3VAvJcUoP4Pu"
+      crossorigin="anonymous"
+    ></script>
+  </head>
+  <body>
+    <header>
+      <div class="row">
+        <svg width="34" height="36" viewBox="0 0 34 36" aria-hidden="true">
+          <rect x="4" y="1" width="28" height="34" rx="5" fill="#106754" />
+          <path
+            d="M1 9h7M1 18h7M1 27h7"
+            stroke="#79b49d"
+            stroke-width="3"
+            stroke-linecap="round"
+          />
+          <path d="M13 10h12m-12 5h9" stroke="white" stroke-width="2" /></svg
+        ><strong>Fieldnotes</strong><small>Drive Sync demo</small>
+      </div>
+      <span class="pill" id="mode">Local only</span>
+    </header>
+    <main>
+      <h1>Your notes, on your Drive.</h1>
+      <p>
+        Write in this browser. Connect Google Drive when you want a backup or a
+        copy on another device.
+      </p>
+      <article>
+        <section class="editor">
+          <div class="row">
+            <h2>Scratchpad</h2>
+            <small id="saved" aria-live="polite">Saved locally</small>
+          </div>
+          <textarea
+            id="note"
+            aria-label="Scratchpad"
+            placeholder="Start a note…"
+            spellcheck="true"
+          ></textarea>
+          <div class="row">
+            <small id="count"></small
+            ><button id="export">↓ &nbsp;Download ZIP</button>
+          </div>
+        </section>
+        <aside>
+          <section>
+            <div class="row">
+              <h2>Google Drive</h2>
+              <button id="disconnect" class="plain" hidden>Disconnect</button>
+            </div>
+            <form id="login">
+              <label for="client">Google OAuth Web client ID</label>
+              <input
+                type="text"
+                id="client"
+                required
+                pattern="[^ ]+\.apps\.googleusercontent\.com"
+                placeholder="…apps.googleusercontent.com"
+                autocomplete="off"
+              />
+              <button class="primary wide" id="connect">
+                Connect Google Drive
+              </button>
+            </form>
+            <div id="actions" class="actions" hidden>
+              <button id="sync" class="primary">Sync</button
+              ><button id="push">Back up</button
+              ><button id="pull">Restore</button>
+            </div>
+            <p id="message" role="status">
+              Only this note is included. No client secret needed.
+            </p>
+          </section>
+          <section>
+            <div class="row">
+              <h2>Version history</h2>
+              <button id="refresh" class="plain" hidden>Refresh</button>
+            </div>
+            <div id="list" class="muted">Connect to see up to 10 backups.</div>
+          </section>
+        </aside>
+      </article>
+    </main>
+    <footer>
+      <span>Drive Sync Protocol &nbsp; / &nbsp; v0.1.1</span
+      ><a
+        href="https://console.cloud.google.com/auth/clients"
+        target="_blank"
+        rel="noopener"
+        >Google Cloud clients ↗</a
+      >
+    </footer>
+    <dialog id="conflict">
+      <form method="dialog">
+        <h2>Two versions found</h2>
+        <p id="details"></p>
+        <div class="actions">
+          <button value="abort" autofocus>Cancel</button
+          ><button value="download-both">Save both ZIPs</button
+          ><button value="use-local">Back up local</button
+          ><button value="use-remote">Replace local</button>
+        </div>
+      </form>
+    </dialog>
+    <script>
+      const el = (id) => document.getElementById(id);
+      const {
+        createDriveSync,
+        createJsonStorageAdapter,
+        packSnapshot,
+        AuthRequiredError,
+      } = DriveSync;
+      const adapter = createJsonStorageAdapter({
+        key: "fieldnotes.v1",
+        initial: { text: "" },
+      });
+      const schema = {
+        parse(v) {
+          if (!v || typeof v.text !== "string" || Object.keys(v).length !== 1)
+            throw Error("Expected a Fieldnotes note.");
+          return v;
+        },
+      };
+      let engine,
+        connected = false,
+        busy = false;
+      function message(text, error = false) {
+        el("message").textContent = text;
+        el("message").classList.toggle("error", error);
+      }
+      function count() {
+        const n = el("note").value.trim().match(/\S+/g)?.length || 0;
+        el("count").textContent = n + " word" + (n === 1 ? "" : "s");
+      }
+      async function load() {
+        el("note").value = schema.parse(
+          (await adapter.exportState()).data,
+        ).text;
+        count();
+      }
+      function showConnection(value) {
+        connected = value;
+        el("login").hidden = value;
+        for (const id of ["actions", "disconnect", "refresh"])
+          el(id).hidden = !value;
+        el("mode").textContent = value ? "Drive connected" : "Local only";
+        if (!value) el("list").textContent = "Connect to see up to 10 backups.";
+      }
+      function save() {
+        try {
+          localStorage.setItem(
+            "fieldnotes.v1",
+            JSON.stringify({ text: el("note").value }),
+          );
+          el("saved").textContent = "Saved locally";
+          return true;
+        } catch {
+          el("saved").textContent = "Save failed";
+          return false;
+        }
+      }
+      el("note").oninput = () => {
+        count();
+        save();
+      };
+      window.addEventListener("storage", (e) => {
+        if (e.key === "fieldnotes.v1" && !busy)
+          load().catch((e) => message(e.message, true));
+      });
+      async function task(fn) {
+        if (busy) return;
+        busy = true;
+        document
+          .querySelectorAll("button:not(dialog button),input,textarea")
+          .forEach((b) => (b.disabled = true));
+        try {
+          await fn();
+        } catch (e) {
+          if (e instanceof AuthRequiredError) showConnection(false);
+          message(e.message, true);
+        } finally {
+          busy = false;
+          document
+            .querySelectorAll("button,input,textarea")
+            .forEach((b) => (b.disabled = false));
+        }
+      }
+      el("export").onclick = () =>
+        task(async () => {
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(
+            new Blob([packSnapshot({ data: { text: el("note").value } })], {
+              type: "application/zip",
+            }),
+          );
+          a.download = "fieldnotes.zip";
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        });
+      function pick({ localRev, remoteManifest }) {
+        const dialog = el("conflict");
+        el("details").textContent =
+          "Your last synced version was " +
+          localRev +
+          ". Drive is at version " +
+          remoteManifest.rev +
+          ". Restoring replaces your local note.";
+        dialog.returnValue = "abort";
+        return new Promise((resolve) => {
+          dialog.onclose = () => resolve(dialog.returnValue || "abort");
+          dialog.showModal();
+        });
+      }
+      async function historyList() {
+        const { manifest } = await engine.fetchManifest();
+        const list = el("list");
+        list.textContent = manifest.history.length
+          ? ""
+          : "No backups yet. Choose Back up to create the first one.";
+        for (const entry of manifest.history) {
+          const row = document.createElement("div"),
+            btn = document.createElement("button");
+          row.className = "row";
+          btn.textContent = "Restore";
+          btn.onclick = () => restore(entry.fileId);
+          row.append(
+            "v" +
+              entry.rev +
+              " · " +
+              new Date(entry.createdAt).toLocaleString(),
+            btn,
+          );
+          list.append(row);
+        }
+      }
+      el("login").onsubmit = (e) => {
+        e.preventDefault();
+        task(async () => {
+          engine = createDriveSync({
+            clientId: el("client").value.trim(),
+            appName: "Fieldnotes",
+            adapter,
+            schema,
+            onConflict: pick,
+            onStatusChange: (s) => {
+              if (!["idle", "error"].includes(s))
+                message(s[0].toUpperCase() + s.slice(1) + "…");
+            },
+          });
+          await engine.connect();
+          showConnection(true);
+          message("Connected. Choose Sync to compare versions.");
+          await historyList();
+        });
+      };
+      el("disconnect").onclick = () => {
+        engine.disconnect();
+        showConnection(false);
+        message("Disconnected. Your local note is still here.");
+      };
+      el("refresh").onclick = () => task(historyList);
+      function restore(id) {
+        if (!id && !el("list").querySelector("button")) {
+          message("No backups available. Refresh the history first.");
+          return;
+        }
+        if (
+          confirm(
+            "Replace your local note with this Drive backup? Download a ZIP first to keep a local copy.",
+          )
+        )
+          task(async () => {
+            await engine.pull(id);
+            await load();
+            message("Restored locally.");
+            await historyList();
+          });
+      }
+      el("pull").onclick = () => restore();
+      for (const action of ["push", "sync"])
+        el(action).onclick = () =>
+          task(async () => {
+            if (!save())
+              throw Error(
+                "Local storage full. Download a ZIP to keep your note.",
+              );
+            const head = await engine[action]();
+            await load();
+            message("Drive is at version " + head.rev + ".");
+            await historyList();
+          });
+      load().catch((e) => message(e.message, true));
+    </script>
+  </body>
+</html>

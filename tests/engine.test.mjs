@@ -1,0 +1,355 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { z } from "zod";
+import {
+  createDriveSync,
+  createJsonAdapter,
+  SyncConflictError,
+  ConcurrentWriteError,
+  DriveManifestSchema,
+  AuthRequiredError,
+  GoogleBrowserAuth,
+  DriveRestClient,
+  DRIVE_FILE_SCOPE,
+  sha256Hex,
+} from "../dist/index.js";
+
+// Exercise the real REST transport at its fetch boundary, including multipart binary bodies.
+function setup(t) {
+  const files = new Map();
+  let count = 0;
+  const drive = { files };
+  const json = Response.json.bind(Response);
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input, { headers, method = "GET", body }) => {
+      assert.equal(headers.get("authorization"), "Bearer test-token");
+      const url = new URL(input);
+      assert.equal(url.origin, "https://www.googleapis.com");
+      const id = url.pathname.split("/").at(-1);
+      const file = files.get(id);
+      if (url.searchParams.has("q")) {
+        const folder = url.searchParams.get("q").includes("mimeType");
+        return json({
+          files: [...files.values()]
+            .filter(
+              (f) =>
+                !f.trashed &&
+                (folder
+                  ? f.mimeType.endsWith("folder")
+                  : f.name === "manifest.json"),
+            )
+            .map(({ content, ...f }) => f),
+        });
+      }
+      if (method === "POST" && !url.search) {
+        const item = { ...JSON.parse(body), id: "id" + ++count };
+        files.set(item.id, item);
+        return json(item);
+      }
+      if (url.searchParams.get("uploadType") === "multipart") {
+        const boundary = headers.get("content-type").split("boundary=")[1];
+        const bytes = Buffer.from(await body.arrayBuffer());
+        const meta = JSON.parse(
+          bytes
+            .subarray(
+              bytes.indexOf("\r\n\r\n") + 4,
+              bytes.indexOf("\r\n--" + boundary),
+            )
+            .toString(),
+        );
+        const content = bytes.subarray(
+          bytes.indexOf("\r\n\r\n", bytes.indexOf("\r\n--" + boundary)) + 4,
+          bytes.lastIndexOf("\r\n--" + boundary),
+        );
+        if (meta.name === "manifest.json" && drive.fail)
+          return json({}, { status: 500 });
+        if (file) {
+          assert.equal(method, "PATCH");
+          assert.equal(headers.get("if-match"), '"' + file.version + '"');
+          if (drive.race) return json({}, { status: 412 });
+        }
+        const item = {
+          ...file,
+          ...meta,
+          content,
+          id: file?.id ?? "id" + ++count,
+          version: String(Number(file?.version ?? 0) + 1),
+          sha256Checksum: await sha256Hex(content),
+        };
+        files.set(item.id, item);
+        if (meta.name === "manifest.json") drive.head = item;
+        else drive.onArchive?.();
+        return json({
+          id: item.id,
+          name: item.name,
+          sha256Checksum: drive.corrupt ? "invalid" : item.sha256Checksum,
+        });
+      }
+      assert.ok(file);
+      if (method === "PATCH") {
+        assert.deepEqual(JSON.parse(body), { trashed: true });
+        file.trashed = true;
+        return json({});
+      }
+      if (url.searchParams.get("alt") === "media") {
+        if (file.mimeType === "application/zip") drive.onDownload?.();
+        return new Response(file.content, {
+          headers: { etag: '"' + file.version + '"' },
+        });
+      }
+      return json(file);
+    },
+  );
+  return drive;
+}
+function device(options = {}) {
+  const state = { text: "first" };
+  const adapter = createJsonAdapter({
+    getState: () => ({ ...state }),
+    setState: (data) => {
+      state.text = data.text;
+    },
+  });
+  const engine = createDriveSync({
+    appName: "Notes",
+    clientId: "test",
+    adapter,
+    schema: z.strictObject({ text: z.string() }),
+    getAccessToken: async () => "test-token",
+    ...options,
+  });
+  return { engine, state };
+}
+test("two devices, skip duplicate, clean pull, conflict, keep local and restore retained history", async (t) => {
+  const d = setup(t);
+  const a = device({ maxBackups: 2 }),
+    b = device({ maxBackups: 2 });
+  await a.engine.connect();
+  const first = await a.engine.push();
+  assert.equal((await a.engine.push()).rev, 1);
+  assert.equal(d.files.size, 3);
+  b.state.text = "other";
+  await assert.rejects(b.engine.sync(), SyncConflictError);
+  assert.equal(b.state.text, "other");
+  await b.engine.pull();
+  assert.equal(b.state.text, "first");
+  a.state.text = "next";
+  const second = await a.engine.push();
+  await b.engine.sync();
+  assert.equal(b.state.text, "next");
+  a.state.text = "remote";
+  b.state.text = "local";
+  await a.engine.push();
+  assert.equal(d.files.get(first.latestSnapshotId).trashed, true);
+  await assert.rejects(b.engine.push(), SyncConflictError);
+  assert.equal(b.state.text, "local");
+  const latest = await b.engine.push(true);
+  assert.equal(latest.rev, 4);
+  assert.equal(d.files.get(second.latestSnapshotId).trashed, true);
+  await a.engine.pull(latest.history[1].fileId);
+  assert.equal(a.state.text, "remote");
+  await assert.rejects(a.engine.sync(), SyncConflictError);
+  await assert.rejects(a.engine.pull("arbitrary"), /not found/);
+  assert.equal(
+    (await a.engine.downloadSnapshot()).size,
+    latest.history[0].sizeBytes,
+  );
+});
+test("remote decision, download both, abort and explicit local decision", async (t) => {
+  setup(t);
+  await device().engine.push();
+  let choice = "abort";
+  const b = device({
+    onConflict: async (c) => {
+      const both = await c.downloadBoth();
+      assert.ok(both.remote.size && both.local.size);
+      return choice;
+    },
+  });
+  b.state.text = "keep";
+  assert.equal((await b.engine.sync()).rev, 1);
+  assert.equal(b.state.text, "keep");
+  choice = "use-remote";
+  await b.engine.sync();
+  assert.equal(b.state.text, "first");
+  const c = device({ onConflict: () => "use-local" });
+  c.state.text = "latest";
+  assert.equal((await c.engine.sync()).rev, 2);
+});
+test("invalid checksum, schema, and manifest fail before import", async (t) => {
+  const d = setup(t);
+  const a = device();
+  const head = await a.engine.push();
+  const b = device({ schema: z.strictObject({ n: z.number() }) });
+  await assert.rejects(b.engine.pull(), /invalid_type/);
+  const zip = d.files.get(head.latestSnapshotId);
+  zip.content[5] ^= 1;
+  a.state.text = "local";
+  await assert.rejects(a.engine.pull(), /checksum/);
+  assert.equal(a.state.text, "local");
+  assert.throws(() => DriveManifestSchema.parse({ ...head, rev: 8 }));
+  d.head.content = Buffer.from(
+    JSON.stringify({ ...head, appName: "Different" }),
+  );
+  await assert.rejects(a.engine.pull(), /another application/);
+});
+test("interrupted manifest write and concurrent edit never advance local base or evict", async (t) => {
+  const d = setup(t),
+    a = device({ maxBackups: 1 });
+  const first = await a.engine.push();
+  a.state.text = "new";
+  d.fail = true;
+  await assert.rejects(a.engine.push(), /500/);
+  d.fail = false;
+  d.race = true;
+  await assert.rejects(a.engine.push(), ConcurrentWriteError);
+  d.race = false;
+  assert.equal(d.files.get(first.latestSnapshotId).trashed, undefined);
+  d.onArchive = () => {
+    const updated = JSON.parse(d.head.content);
+    updated.history[0].fileName = "changed.zip";
+    d.head.content = Buffer.from(JSON.stringify(updated));
+  };
+  await assert.rejects(a.engine.push(), ConcurrentWriteError);
+  assert.equal((await a.engine.push()).rev, 2);
+});
+test("user edited during download or resolution", async (t) => {
+  const d = setup(t);
+  await device().engine.push();
+  const b = device({
+    onConflict: () => {
+      b.state.text = "updated";
+      return "use-remote";
+    },
+  });
+  b.state.text = "before";
+  await assert.rejects(b.engine.sync(), ConcurrentWriteError);
+  d.onDownload = () => {
+    b.state.text = "latest";
+  };
+  await assert.rejects(b.engine.pull(), ConcurrentWriteError);
+  assert.equal(b.state.text, "latest");
+});
+test("cleanup refuses modified archives", async (t) => {
+  const d = setup(t),
+    errors = [];
+  const a = device({ maxBackups: 1, onCleanupError: (e) => errors.push(e) });
+  const first = await a.engine.push();
+  const file = d.files.get(first.latestSnapshotId);
+  file.parents = ["elsewhere"];
+  a.state.text = "second";
+  await a.engine.push();
+  assert.equal(errors.length, 1);
+  assert.equal(file.trashed, undefined);
+});
+test("real GIS interface, expired token and popup cancellation", async (t) => {
+  let response,
+    requested = 0;
+  globalThis.google = {
+    accounts: {
+      oauth2: {
+        initTokenClient: (c) => {
+          assert.equal(c.scope, DRIVE_FILE_SCOPE);
+          assert.equal(c.client_id, "web-id");
+          return {
+            requestAccessToken() {
+              requested++;
+              response(c);
+            },
+          };
+        },
+      },
+    },
+  };
+  t.after(() => delete globalThis.google);
+  const auth = new GoogleBrowserAuth("web-id");
+  response = (c) => c.callback({ access_token: "test", expires_in: 3600 });
+  await auth.getToken();
+  await auth.getToken(false);
+  assert.equal(requested, 1);
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response("", { status: 401 }),
+  );
+  const drive = new DriveRestClient(
+    () => auth.getToken(false),
+    () => auth.invalidate(),
+  );
+  await assert.rejects(drive.downloadBinary("file"), AuthRequiredError);
+  await assert.rejects(auth.getToken(false), AuthRequiredError);
+  response = (c) => c.error_callback({ type: "popup_closed" });
+  await assert.rejects(auth.getToken(), /popup_closed/);
+});
+test("large ZIP uses a resumable session and sends bytes only to a Google API origin", async (t) => {
+  const drive = new DriveRestClient(async () => "token");
+  const params = {
+    folderId: "folder",
+    fileName: "data.zip",
+    content: new Uint8Array(5000001),
+    mimeType: "application/zip",
+  };
+  let location = "https://example.org/";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init.method === "POST") {
+      assert.match(url, /uploadType=resumable/);
+      return new Response("", { headers: { location } });
+    }
+    assert.equal(url, location);
+    assert.equal(init.method, "PUT");
+    assert.equal(init.body.size, 5000001);
+    return Response.json({ id: "zip" });
+  });
+  await assert.rejects(drive.uploadFile(params), /Invalid Drive upload/);
+  location = "https://www.googleapis.com/upload/drive/v3/files?upload_id=test";
+  assert.equal((await drive.uploadFile(params)).id, "zip");
+});
+test("server digest mismatch leaves manifest untouched", async (t) => {
+  const d = setup(t);
+  d.corrupt = true;
+  await assert.rejects(device().engine.push(), /checksum mismatch/);
+  assert.equal(d.head, undefined);
+});
+test("duplicate manifests fail closed and outgoing schema errors prevent uploads", async (t) => {
+  const d = setup(t);
+  const a = device();
+  a.state.text = 1;
+  await assert.rejects(a.engine.push(), /invalid_type/);
+  assert.equal(d.files.size, 1);
+  a.state.text = "first";
+  await a.engine.push();
+  d.files.set("dup", { ...d.head, id: "dup" });
+  await assert.rejects(a.engine.sync(), /Multiple matching/);
+});
+
+test("Drive metadata version changes alone do not invalidate a pull or cause a stale If-Match", async (t) => {
+  const d = setup(t),
+    a = device();
+  await a.engine.push();
+  d.onDownload = () => {
+    d.head.version = "77";
+  };
+  a.state.text = "before";
+  await a.engine.pull();
+  assert.equal(a.state.text, "first");
+  d.onArchive = () => {
+    d.head.version = "78";
+  };
+  a.state.text = "next";
+  assert.equal((await a.engine.push()).rev, 2);
+});
+test("a manifest content edit during pull still blocks import", async (t) => {
+  const d = setup(t),
+    a = device();
+  await a.engine.push();
+  d.onDownload = () => {
+    const updated = JSON.parse(d.head.content);
+    updated.history[0].fileName = "renamed.zip";
+    d.head.content = Buffer.from(JSON.stringify(updated));
+  };
+  a.state.text = "leave untouched";
+  await assert.rejects(a.engine.pull(), ConcurrentWriteError);
+  assert.equal(a.state.text, "leave untouched");
+});

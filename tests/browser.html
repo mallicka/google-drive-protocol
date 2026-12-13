@@ -1,0 +1,110 @@
+<!doctype html><meta charset="utf-8" /><title>Drive Sync browser tests</title>
+<script src="/dist/drive-sync.min.js"></script>
+<pre id="report">Running browser checks…</pre>
+<script type="module">
+  const log = document.querySelector("#report");
+  const name = "test-" + crypto.randomUUID();
+  const api = window.DriveSync;
+  const check = (value, message) => {
+    if (!value) throw new Error(message);
+    log.textContent += "\nPASS " + message;
+  };
+  const originalFetch = window.fetch;
+  const root = await navigator.storage.getDirectory();
+  const meta =
+    "__drive_sync__:" + JSON.stringify(["test", name, "AppSync - " + name]);
+  try {
+    await new Promise((resolve, reject) => {
+      const r = indexedDB.open(name, 1);
+      r.onupgradeneeded = () =>
+        r.result.createObjectStore("cards", { keyPath: "id" });
+      r.onerror = () => reject(r.error);
+      r.onsuccess = () => {
+        r.result.close();
+        resolve();
+      };
+    });
+    const adapter = api.createIndexedDBOpfsAdapter({
+      dbName: name,
+      includeOpfs: true,
+      opfsSubdir: name,
+    });
+    const data = { cards: [{ id: 1, word: "東京" }] };
+    const files = { "a/b.ogg": new Uint8Array([0, 16, 255]) };
+    await adapter.importState({ data, files });
+    const before = await adapter.exportState();
+    check(before.files["a/b.ogg"][2] === 255, "nested OPFS media");
+    try {
+      await adapter.importState({
+        data: { cards: [{ id: 2 }, { id: 2 }] },
+        files: { new: new Uint8Array([8]) },
+      });
+    } catch {}
+    check(
+      (await adapter.exportState()).files["a/b.ogg"][2] === 255,
+      "OPFS rollback after database failure",
+    );
+    const records = [];
+    window.fetch = async (url, req) => {
+      const u = new URL(url),
+        q = u.searchParams.get("q");
+      if (q)
+        return Response.json({
+          files: q.includes("mimeType")
+            ? [{ id: "f" }]
+            : records.filter((x) => x.name === "manifest.json"),
+        });
+      if (req.method === "POST") {
+        const boundary = req.headers.get("Content-Type").split("boundary=")[1];
+        const bytes = new Uint8Array(await req.body.arrayBuffer());
+        const raw = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+        const info = JSON.parse(raw.split("\r\n\r\n")[1].split("\r\n--")[0]);
+        const start = raw.indexOf("\r\n\r\n", raw.indexOf("\r\n--")) + 4;
+        const content = bytes.slice(
+          start,
+          raw.lastIndexOf("\r\n--" + boundary),
+        );
+        records.push({ ...info, id: String(records.length), content });
+        return Response.json({ id: records.at(-1).id });
+      }
+      return new Response(
+        records[Number(u.pathname.split("/").at(-1))].content,
+      );
+    };
+    const engine = api.createDriveSync({
+      appName: name,
+      clientId: "test",
+      adapter,
+      getAccessToken: async () => "test",
+      schema: { parse: (v) => v },
+    });
+    const head = await engine.push();
+    check(
+      head.rev === 1 && records.length === 2,
+      "inline worker ZIP + multipart upload to mock Drive",
+    );
+    check(
+      (await engine.sync()).rev === 1 && records.length === 2,
+      "deterministic no-op sync",
+    );
+    await adapter.importState({ data: { cards: [] }, files: {} });
+    await engine.pull();
+    const after = await adapter.exportState();
+    check(
+      after.files["a/b.ogg"][1] === 16 && after.data.cards[0].word === "東京",
+      "worker restore into real IndexedDB + OPFS",
+    );
+    const a = api.createJsonStorageAdapter({ key: name, initial: {} });
+    await a.importState({ data: { ok: true } });
+    check((await a.exportState()).data.ok, "localStorage round trip");
+    log.textContent += "\nALL PASSED";
+  } catch (e) {
+    log.textContent += "\nFAILED " + e.stack;
+  } finally {
+    window.fetch = originalFetch;
+    localStorage.removeItem(name);
+    localStorage.removeItem(meta);
+    indexedDB.deleteDatabase(name);
+    await root.removeEntry(name, { recursive: true }).catch(() => {});
+  }
+</script>

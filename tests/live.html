@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Drive Sync · Live check</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body {
+        background: #f6f6f0;
+        color: #1c3936;
+        font: 16px/1.55 system-ui;
+        margin: 8vh auto;
+        padding: 0 6%;
+        max-width: 630px;
+      }
+      main {
+        padding: clamp(18px, 5vw, 40px);
+        border: 1px solid #d4ded8;
+        border-radius: 18px;
+        background: #fffefa;
+      }
+      h1 {
+        font: normal 36px/1.12 Georgia;
+        margin: 12px 0 20px;
+        letter-spacing: -1px;
+      }
+      small {
+        color: #136953;
+        font-weight: 600;
+      }
+      input,
+      button {
+        font: inherit;
+        color: inherit;
+        background: white;
+        padding: 10px 12px;
+        border: 1px solid #cddbd4;
+        border-radius: 9px;
+        width: 100%;
+        box-sizing: border-box;
+        margin: 8px 0;
+      }
+      button {
+        cursor: pointer;
+        background: #106754;
+        color: white;
+        font-weight: 600;
+        border: 0;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      output {
+        display: block;
+        overflow-wrap: anywhere;
+        margin-top: 14px;
+        white-space: pre-line;
+      }
+      label {
+        font-size: 14px;
+      }
+    </style>
+    <script src="/dist/drive-sync.min.js"></script>
+  </head>
+  <body>
+    <main>
+      <small>DRIVE SYNC &nbsp; / &nbsp; LIVE CHECK</small>
+      <h1>Test your Google Drive connection</h1>
+      <p>
+        This creates one new folder with a random name in My Drive. It backs up
+        two sample notes with a small binary file, checks duplicate detection,
+        and restores both versions into memory.
+      </p>
+      <p>
+        Your own notes stay untouched. The test folder stays in Drive for
+        inspection. Only test progress and a pass or fail code go to the local
+        demo server.
+      </p>
+      <form id="form">
+        <label
+          >Google OAuth Web client ID<input
+            id="client"
+            required
+            pattern="[^ ]+\.apps\.googleusercontent\.com"
+            autocomplete="off"
+        /></label>
+        <button id="start" disabled>Connect Google Drive and run test</button>
+      </form>
+      <output id="log" role="status"></output>
+    </main>
+    <script>
+      const button = document.querySelector("#start"),
+        log = document.querySelector("#log");
+      const { GoogleBrowserAuth, createDriveSync, loadGoogleIdentity } =
+        DriveSync;
+      const repeat = /^#restore-[0-9a-f]{8}$/.test(location.hash)
+        ? location.hash.slice(9)
+        : null;
+      if (repeat) {
+        document.querySelector("h1").textContent = "Verify both restores";
+        document.querySelector("p").textContent =
+          "This reads both snapshots from Drive Sync Test " +
+          repeat +
+          " into memory. No new snapshots will be uploaded.";
+        button.textContent = "Connect and check restores";
+      }
+      let stage = "init";
+      function report(step, text) {
+        stage = step;
+        log.textContent += text + "\n";
+        fetch("/live-status", { method: "POST", body: step }).catch(() => {});
+      }
+      loadGoogleIdentity()
+        .then(() => (button.disabled = false))
+        .catch((e) => {
+          log.textContent = e.message;
+        });
+      document.querySelector("#form").onsubmit = async (e) => {
+        e.preventDefault();
+        button.disabled = true;
+        log.textContent = "";
+        const clientId = document.querySelector("#client").value.trim();
+        const appName =
+          "Drive Sync Test " + (repeat || crypto.randomUUID().slice(0, 8));
+        const auth = new GoogleBrowserAuth(clientId);
+        let text = "one",
+          file = new Uint8Array([0, 7, 255]);
+        let metadata = null;
+        const adapter = {
+          async exportState() {
+            return { data: { text }, files: { "media/sample.bin": file } };
+          },
+          async importState(payload) {
+            text = payload.data.text;
+            file = payload.files["media/sample.bin"];
+          },
+          async getMeta() {
+            return metadata;
+          },
+          async setMeta(key, v) {
+            metadata = v;
+          },
+        };
+        const engine = createDriveSync({
+          appName,
+          clientId,
+          adapter,
+          getAccessToken: () => auth.getToken(false),
+          schema: {
+            parse(value) {
+              if (typeof value?.text !== "string")
+                throw Error("Invalid sample note");
+              return value;
+            },
+          },
+        });
+        try {
+          report("auth", "Waiting for Google consent…");
+          await auth.getToken();
+          report("folder", "Signed in. Checking the test folder…");
+          let previousId;
+          if (repeat) {
+            const { manifest } = await engine.fetchManifest();
+            if (manifest.rev !== 2 || manifest.history.length !== 2)
+              throw Error("Expected two versions in this test folder");
+            previousId = manifest.history[1].fileId;
+          } else {
+            const remote = await engine.fetchManifest();
+            if (remote.manifest.rev !== 0)
+              throw Error("Unexpected existing test folder");
+            report(
+              "backup",
+              "Created AppSync - " + appName + ". Uploading first snapshot…",
+            );
+            const first = await engine.push();
+            if (first.rev !== 1 || (await engine.sync()).rev !== 1)
+              throw Error("Duplicate check failed");
+            report("update", "First backup verified. Writing version 2…");
+            text = "two";
+            const second = await engine.push();
+            if (second.rev !== 2 || second.history.length !== 2)
+              throw Error("History check failed");
+            previousId = first.latestSnapshotId;
+          }
+          report("restore", "History verified. Checking latest restore…");
+          text = "";
+          file = new Uint8Array();
+          await engine.pull();
+          if (text !== "two" || file[2] !== 255)
+            throw Error("Latest restore failed");
+          log.textContent += "Latest restore verified. Checking version 1…\n";
+          await engine.pull(previousId);
+          if (text !== "one" || file[1] !== 7)
+            throw Error("Historical restore failed");
+          report(
+            "pass",
+            "Passed. Both notes and the binary file round-tripped through Drive.",
+          );
+        } catch (err) {
+          report("fail-" + stage, "Stopped at " + stage + ". " + err.message);
+        } finally {
+          auth.signOut();
+          button.disabled = false;
+        }
+      };
+    </script>
+  </body>
+</html>

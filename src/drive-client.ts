@@ -1,0 +1,236 @@
+import { AuthRequiredError } from "./auth.js";
+import { MAX_SIZE, sha256Hex } from "./archive.js";
+import type { SnapshotHistoryEntry } from "./types.js";
+const API = "https://www.googleapis.com/drive/v3/files";
+const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
+const FOLDER = "application/vnd.google-apps.folder";
+const quote = (v: string) => "'" + v.replace(/[\\']/g, "\\$&") + "'";
+const path = (id: string) => {
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("Invalid Drive ID");
+  return "/" + id;
+};
+export interface DriveFileMeta {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  version?: string;
+  mimeType?: string;
+  sha256Checksum?: string;
+}
+export class ConcurrentWriteError extends Error {
+  constructor(
+    message = "Drive changed during sync. Review the latest history and retry.",
+  ) {
+    super(message);
+    this.name = "ConcurrentWriteError";
+  }
+}
+export class DriveRestClient {
+  constructor(
+    private getAccessToken: () => Promise<string>,
+    private unauthorized?: () => void,
+  ) {}
+  private async request(url: string, init: RequestInit = {}) {
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", "Bearer " + (await this.getAccessToken()));
+    const res = await fetch(url, { ...init, headers, cache: "no-store" });
+    if (res.status === 401) {
+      this.unauthorized?.();
+      throw new AuthRequiredError();
+    }
+    if (res.status === 412) throw new ConcurrentWriteError();
+    if (!res.ok) {
+      const reason = await res
+        .json()
+        .then((x) => x.error?.message)
+        .catch(() => null);
+      throw new Error(
+        "Drive request failed (" +
+          res.status +
+          ")" +
+          (reason ? " " + reason : ""),
+      );
+    }
+    return res;
+  }
+  private async unique(query: string): Promise<DriveFileMeta | null> {
+    const params = new URLSearchParams({
+      q: query + " and trashed = false",
+      spaces: "drive",
+      fields:
+        "nextPageToken,incompleteSearch,files(id,name,modifiedTime,version,mimeType)",
+    });
+    let match: DriveFileMeta | null = null;
+    do {
+      const page = await (await this.request(API + "?" + params)).json();
+      if (page.incompleteSearch || !Array.isArray(page.files))
+        throw new Error("Incomplete Drive search");
+      for (const file of page.files) {
+        if (match)
+          throw new Error(
+            "Multiple matching Drive folders or manifests. Resolve duplicates before syncing.",
+          );
+        match = file;
+      }
+      if (!page.nextPageToken) break;
+      params.set("pageToken", page.nextPageToken);
+    } while (true);
+    return match;
+  }
+  async ensureAppFolder(name: string): Promise<string> {
+    const find = () =>
+      this.unique("name = " + quote(name) + " and mimeType = " + quote(FOLDER));
+    const existing = await find();
+    if (existing) return existing.id;
+    const created = await (
+      await this.request(API, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, mimeType: FOLDER }),
+      })
+    ).json();
+    if ((await find())?.id !== created.id) throw new ConcurrentWriteError();
+    return created.id;
+  }
+  async checkFolder(id: string) {
+    const folder = await (
+      await this.request(API + path(id) + "?fields=mimeType,trashed")
+    ).json();
+    if (folder.trashed || folder.mimeType !== FOLDER)
+      throw new Error("Invalid Drive folder");
+    return id;
+  }
+  findFileInFolder(folderId: string, fileName: string) {
+    return this.unique(
+      "name = " + quote(fileName) + " and " + quote(folderId) + " in parents",
+    );
+  }
+  private async media(id: string, limit: number) {
+    const res = await this.request(API + path(id) + "?alt=media");
+    if (Number(res.headers.get("content-length")) > limit)
+      throw new Error("Drive file too large");
+    const reader = res.body!.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if ((size += value.length) > limit) {
+        await reader.cancel();
+        throw new Error("Drive file too large");
+      }
+      chunks.push(value as Uint8Array<ArrayBuffer>);
+    }
+    return {
+      bytes: new Uint8Array(await new Blob(chunks).arrayBuffer()),
+      etag: res.headers.get("etag"),
+    };
+  }
+  async downloadBinary(id: string, limit = MAX_SIZE) {
+    return (await this.media(id, Math.min(limit, MAX_SIZE))).bytes;
+  }
+  async readJson<T>(id: string) {
+    const { bytes, etag } = await this.media(id, 1024 * 1024);
+    return {
+      data: JSON.parse(new TextDecoder().decode(bytes)) as T,
+      etag,
+      hash: await sha256Hex(bytes),
+    };
+  }
+  async downloadJson<T>(id: string) {
+    return (await this.readJson<T>(id)).data;
+  }
+  async uploadFile(params: {
+    folderId: string;
+    fileName: string;
+    mimeType: string;
+    content: string | Uint8Array;
+    existingFileId?: string;
+    etag?: string | null;
+    snapshotHash?: string;
+  }): Promise<DriveFileMeta> {
+    const {
+      folderId,
+      fileName: name,
+      mimeType,
+      content,
+      existingFileId,
+      etag,
+      snapshotHash,
+    } = params;
+    const metadata = JSON.stringify({
+      name,
+      mimeType,
+      parents: existingFileId ? undefined : [folderId],
+      appProperties: snapshotHash ? { driveSyncV1: snapshotHash } : undefined,
+    });
+    const media = new Blob([content as string | Uint8Array<ArrayBuffer>], {
+      type: mimeType,
+    });
+    const url = UPLOAD + (existingFileId ? path(existingFileId) : "");
+    const method = existingFileId ? "PATCH" : "POST";
+    const headers = new Headers();
+    if (etag && !etag.startsWith("W/")) headers.set("If-Match", etag);
+    if (media.size > 5_000_000) {
+      headers.set("Content-Type", "application/json");
+      headers.set("X-Upload-Content-Type", mimeType);
+      headers.set("X-Upload-Content-Length", String(media.size));
+      const session = await this.request(
+        url + "?uploadType=resumable&fields=id,name,sha256Checksum",
+        { method, headers, body: metadata },
+      );
+      const location = session.headers.get("location");
+      if (!location || new URL(location).origin !== new URL(UPLOAD).origin)
+        throw new Error("Invalid Drive upload session");
+      return (
+        await this.request(location, { method: "PUT", body: media })
+      ).json();
+    }
+    const boundary = "drive_" + crypto.randomUUID();
+    const body = new Blob([
+      "--" +
+        boundary +
+        "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
+        metadata +
+        "\r\n--" +
+        boundary +
+        "\r\nContent-Type: " +
+        mimeType +
+        "\r\n\r\n",
+      media,
+      "\r\n--" + boundary + "--\r\n",
+    ]);
+    headers.set("Content-Type", "multipart/related; boundary=" + boundary);
+    return (
+      await this.request(
+        url + "?uploadType=multipart&fields=id,name,sha256Checksum",
+        { method, headers, body },
+      )
+    ).json();
+  }
+  /** Never trust manifest IDs alone to identify disposable files. */
+  async trashSnapshot(folderId: string, entry: SnapshotHistoryEntry) {
+    const url = API + path(entry.fileId);
+    const file = await (
+      await this.request(
+        url + "?fields=name,parents,mimeType,appProperties,sha256Checksum",
+      )
+    ).json();
+    if (
+      !file.parents?.includes(folderId) ||
+      file.name !== entry.fileName ||
+      file.mimeType !== "application/zip" ||
+      file.appProperties?.driveSyncV1 !== entry.checksum ||
+      file.sha256Checksum !== entry.checksum
+    )
+      throw new Error("Cannot verify snapshot ownership or contents");
+    await this.request(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trashed: true }),
+    });
+  }
+  async deleteFile(id: string) {
+    await this.request(API + path(id), { method: "DELETE" });
+  }
+}

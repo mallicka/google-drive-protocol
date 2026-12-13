@@ -1,0 +1,8 @@
+node_modules/
+dist/
+cdn/
+.vercel/
+.gstack/
+*.tgz
+.env*
+.DS_Store
