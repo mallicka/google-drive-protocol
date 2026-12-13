@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Encrypted backups · Drive Sync</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f1f4f0;
+        color: #203834;
+        font:
+          16px/1.6 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 760px;
+        margin: 6vh auto;
+        padding: 24px;
+      }
+      header,
+      footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      header {
+        font-size: 13px;
+        font-weight: 650;
+        letter-spacing: 0.05em;
+      }
+      header span {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      svg {
+        width: 30px;
+        stroke: #226652;
+        fill: none;
+        stroke-width: 1.7;
+      }
+      h1 {
+        font:
+          normal clamp(34px, 5vw, 52px)/1.1 Georgia,
+          serif;
+        margin: 44px 0 14px;
+        letter-spacing: -0.04em;
+      }
+      p {
+        color: #50625d;
+        margin: 8px 0 22px;
+      }
+      article {
+        padding: 24px;
+        background: #fff;
+        border: 1px solid #d9e1dd;
+        border-radius: 16px;
+        box-shadow: 0 6px 22px #153c2e06;
+      }
+      textarea {
+        display: block;
+        resize: vertical;
+        width: 100%;
+        min-height: 172px;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font:
+          21px/1.6 Georgia,
+          serif;
+        margin: 12px 0;
+      }
+      footer {
+        border-top: 1px solid #e4e8e5;
+        padding-top: 17px;
+      }
+      a {
+        color: #17644b;
+        text-underline-offset: 4px;
+      }
+      label,
+      small,
+      output,
+      footer,
+      aside {
+        font-size: 14px;
+      }
+      aside {
+        padding-top: 24px;
+      }
+      aside p {
+        margin: 6px 0 16px;
+      }
+      output {
+        color: #246851;
+      }
+    </style>
+    <script src="../dist/drive-sync.min.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span
+          ><svg viewBox="0 0 32 32" aria-hidden="true">
+            <rect x="6" y="13" width="20" height="15" rx="4" />
+            <path d="M10 13V9a6 6 0 0 1 12 0v4M16 19v4" /></svg
+          >DRIVE SYNC</span
+        ><small>Local preview · 0.8.0</small>
+      </header>
+      <h1>Try an encrypted backup</h1>
+      <p>
+        Use a sample note. The editor keeps it in this tab’s memory. Drive gets
+        an encrypted copy only when you choose to back up or sync.
+      </p>
+      <article>
+        <label for="note">Sample note</label>
+        <textarea id="note" spellcheck="false">
+First entry — a walk along the river.</textarea>
+        <footer>
+          <output id="status" role="status">Local draft</output>
+          <drive-sync-encrypted
+            id="drive"
+            app-name="Drive Sync Recovery Demo"
+            client-id=""
+            label="Encrypted backups"
+            hidden
+          ></drive-sync-encrypted>
+        </footer>
+      </article>
+      <aside>
+        <strong>Test a round trip</strong>
+        <p>
+          Choose a long passphrase or a compatible passkey, then connect Google
+          Drive and choose Back up. Edit the note and save a second version.
+          Open <b>Manage backup keys</b> and choose <b>Create recovery code</b>.
+          Save it offline, then re-enter it to activate it. This demo uses a
+          separate Drive folder.
+        </p>
+        <strong>Try recovering a backup</strong>
+        <p>
+          Lock, use your recovery code and reconnect. Replace the passphrase,
+          then lock again and restore both versions with the new phrase. Losing
+          every unlock method means losing the backup. Locking protects Drive
+          access and leaves the current note visible. Reloading discards the
+          local draft.
+        </p>
+        <a href="/test-encrypted" id="verify"
+          >Run a local encryption test without Google →</a
+        >
+      </aside>
+    </main>
+    <script>
+      const note = document.getElementById("note"),
+        statusLine = document.getElementById("status"),
+        widget = document.getElementById("drive");
+      document.getElementById("verify").hidden =
+        location.pathname !== "/encrypted";
+      if (
+        !window.DriveSync?.recoveryKey ||
+        !customElements.get("drive-sync-encrypted")
+      )
+        statusLine.textContent = "Encryption SDK unavailable. Drive disabled.";
+      else {
+        widget.engine = DriveSync.createDriveSync({
+          appName: widget.getAttribute("app-name"),
+          clientId: widget.getAttribute("client-id"),
+          encryption: "required",
+          adapter: DriveSync.createJsonAdapter({
+            getState: () => ({ text: note.value }),
+            setState: (data) => {
+              note.value = data.text;
+            },
+          }),
+          schema: {
+            parse(data) {
+              if (
+                !data ||
+                typeof data.text !== "string" ||
+                Object.keys(data).length !== 1
+              )
+                throw Error("Invalid note.");
+              return data;
+            },
+          },
+          canAutoSync: () => document.activeElement !== note,
+        });
+        widget.hidden = false;
+        note.oninput = () => (statusLine.textContent = "Local draft");
+        widget.addEventListener("sync-status", ({ detail }) => {
+          note.readOnly = !["idle", "error", "conflict"].includes(detail);
+          if (widget.engine.locked) statusLine.textContent = "Backups locked";
+        });
+        widget.addEventListener("sync-complete", ({ detail }) => {
+          statusLine.textContent = detail.entry
+            ? "Restored version " + detail.entry.rev
+            : "Drive version " + detail.manifest.rev;
+        });
+        widget.addEventListener(
+          "sync-error",
+          () => (statusLine.textContent = "Check backup settings"),
+        );
+      }
+    </script>
+  </body>
+</html>

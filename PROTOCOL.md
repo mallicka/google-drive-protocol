@@ -1,4 +1,4 @@
-# Drive Sync Protocol 1.0 and 2.0
+# Drive Sync Protocol 1.0, 2.0 and encrypted 3.0 / 4.0
 
 The protocol stores versioned snapshots of a single application in a dedicated My Drive folder. The folder defaults to `AppSync - <appName>`. A caller can select an existing accessible folder by ID. Select a stable app name, folder and OAuth project across devices. Files can be visible to anyone with access to that folder.
 
@@ -90,4 +90,51 @@ If the latest revision is unavailable, suspend normal reconciliation. Keep valid
 
 The SDK uses Web Locks where available within one origin. Drive folder creation, uploads and manifest updates are separate operations. Simultaneous writers can still race, particularly when a conditional validator is unavailable. Keep ambiguous ZIPs for manual recovery. After failure, fetch fresh history before retrying. Never infer the current version from filenames or timestamps alone.
 
-A checksum detects corruption. A writer with access to both ZIP and manifest can change both. Snapshots are readable ZIPs and may reference external media. For confidential payloads, design authenticated encryption and key recovery separately.
+A checksum detects corruption. A writer with access to both ZIP and manifest can change both. Plaintext snapshots are readable ZIPs and may reference external media.
+
+## Encrypted envelope 3.0
+
+The legacy single-key format from SDK 0.7 wraps a validated 1.0 or 2.0 manifest. The Drive file `manifest.json` contains exactly four fields. `protocolVersion` is `"3.0"`, `kdf` is `PBKDF2-SHA256-600000`, `HKDF-SHA256` or `AES-256-GCM`, `salt` is the 16-byte library salt, and `sealed` contains the encrypted JSON manifest. Binary fields use standard padded base64. Fail on unsupported formats or authentication errors. Never treat failure as a new library.
+
+Each sealed object consists of a fresh 12-byte IV followed by ciphertext and a 16-byte AES-GCM tag. Associated data is UTF-8 JSON serialization of the array `[context, appName, folderId, kdf, salt, kind]` without whitespace. The context is `Drive Sync Protocol / encrypted backups / v3`. Use the same UTF-8 context for the WebAuthn PRF input and HKDF info. Use the decoded library salt for PBKDF2 or HKDF. Direct AES keys bypass derivation.
+
+| Kind | Encrypted bytes | Storage |
+| --- | --- | --- |
+| `manifest` | Inner JSON manifest | Base64 in the outer envelope |
+| `snapshot:<decimal revision>` | Complete deterministic inner ZIP | One stored entry named `sealed.bin` in an opaque outer ZIP |
+| `media:<plaintext SHA-256 hex>` | Original media bytes | Binary file named by SHA-256 of the sealed bytes |
+
+Inner entries retain the deterministic plaintext ZIP checksum and original media hashes for comparison. Each history entry also contains `cipherHash` of its outer ZIP and the stored ZIP length in `sizeBytes`. Each blob includes `cipherHash` of the sealed binary and the original plaintext byte length. Drive app properties use ciphertext digests. Only reuse encrypted media whose authenticated history mapping and Drive inventory agree. Verify the authenticated outer ZIP digest before parsing, then decrypt and verify the inner checksum, schema and attachment mapping before import.
+
+The SDK returns the inner manifest to the unlocked app. No automatic downgrade or mixed history is permitted. AES-GCM detects substitution but cannot distinguish a complete valid historical state from a replay. Drive can still observe metadata such as size and timing.
+
+
+## Encrypted envelope 4.0
+
+New encrypted libraries in the [0.8 preview](ENCRYPTION.md) use a random 32-byte master key per library. Retain 3.0 when updating legacy libraries. Inner manifests, archive structure, kinds, digests and media layout follow the 3.0 section above. All encryption uses AES-256-GCM with a fresh random 12-byte IV, ciphertext and 16-byte tag in that order. Binary JSON fields use standard padded base64.
+
+The UTF-8 JSON envelope has exactly four fields.
+
+| Field | Value |
+| --- | --- |
+| `protocolVersion` | String `"4.0"` |
+| `salt` | Random 16-byte library salt |
+| `slots` | Ordered array of one to four objects with distinct methods |
+| `sealed` | Sealed inner manifest under the master key |
+
+Each slot has exactly `method`, `salt` (fresh random 16 bytes per wrap) and `wrapped` (60 sealed bytes containing the 32-byte master key). Require at least one non-recovery method. Associated data is UTF-8 JSON without whitespace, with object keys sorted lexicographically and arrays in stored order. Use base64 strings for salts inside these arrays. Define `prefix` as `["Drive Sync Protocol / encrypted backups / v4", appName, folderId, librarySalt]`.
+
+- A wrapped key authenticates `[...prefix, "wrap", method, slotSalt]`.
+- The manifest authenticates `[...prefix, "manifest", slots]`, including every wrapped key, even inactive ones.
+- Each snapshot or media object authenticates `[...prefix, kind]`. Changing slots leaves these objects untouched.
+
+| Method | Wrapping key |
+| --- | --- |
+| `passphrase` | PBKDF2-HMAC-SHA-256 over the original UTF-8 phrase, decoded slot salt, 600,000 iterations, 32-byte output |
+| `passkey` | HKDF-SHA-256 over the 32-byte WebAuthn PRF result using the stable 3.0 PRF input described above |
+| `recovery` | HKDF-SHA-256 over 32 random bytes from the recovery code |
+| `key` | Dedicated app-provided AES-256-GCM key used directly |
+
+For both HKDF paths use the decoded slot salt, the wrapping associated data as info and 32-byte output. A code starts with `DSR1-` followed by nine hyphen-separated groups of eight uppercase hex digits. The first eight groups encode the secret. The ninth encodes the first four bytes of SHA-256 of the raw secret to catch transcription errors. Ignore case, whitespace and hyphens on input. Never upload the code itself.
+
+For an edit, authenticate the current envelope first. Unwrap the master key, verify any new wrapping by opening it, then seal the unchanged inner manifest with the new slot list and a fresh IV. Recheck the manifest identity and hash, PATCH with a strong ETag when available and verify the saved bytes and decryption. The revision, snapshots and media stay unchanged. No conditional write is guaranteed where Drive omits a usable validator. A historical manifest and matching credential can still unlock the same master key.

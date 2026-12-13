@@ -35,6 +35,16 @@ form{margin:16px 0 0}
 input{padding:11px;border:1px solid #bdcbc6;color:var(--ink);width:100%;border-radius:9px;margin:6px 0 12px}
 label{font-weight:600;color:var(--ink)}
 #connect{width:100%;margin-top:18px}
+#keys,#secure{padding:14px;margin-top:14px;border:1px solid var(--line);border-radius:12px;background:#f6faf8}
+#secure p{margin-top:6px}
+#secure button{width:100%;margin-top:7px}
+#secure details,#keys details,#keys button{margin-top:10px}
+#keys summary,#secure summary{cursor:pointer;font-weight:600;color:var(--accent)}
+#keys p,#keys small{display:block;margin-top:8px}
+#code{display:block;background:white;color:var(--ink);padding:10px;overflow-wrap:anywhere;font:600 15px/1.6 monospace;user-select:all;margin:8px 0;border-radius:8px}
+#removeMethods{display:flex;gap:12px;flex-wrap:wrap}
+#keys button{font-size:13px}
+#seal{margin-top:10px;color:var(--accent)}
 .actions{margin-top:16px;flex-wrap:wrap;gap:8px}
 .actions button{flex:auto}
 #history{margin-top:22px}
@@ -80,6 +90,29 @@ a{color:var(--accent);font-size:13px}
 <p>Use the public ID for this site. Keep your client secret private.</p>
 <div class="actions"><button id="save">Save client ID</button><button type="button" id="cancel">Cancel</button></div>
 </form>
+<section id="secure" hidden>
+<h3>Encrypted backups</h3>
+<p>Use an existing unlock method, or choose one for a new library. Save a recovery code after your first backup.</p>
+<form id="unlock">
+<label for="phrase">Backup passphrase</label>
+<input id="phrase" type="password" required minlength="12" autocomplete="off" placeholder="At least 12 characters">
+<label for="repeat">Confirm passphrase</label>
+<input id="repeat" type="password" required minlength="12" autocomplete="off">
+<button class="primary">Use passphrase</button>
+</form>
+<details><summary>Use a passkey instead</summary>
+<p>Requires a PRF-capable passkey. Use the original passkey to restore. A new one cannot recover existing backups.</p>
+<button id="passkey">Use existing passkey</button>
+<button id="enroll">Create a new backup passkey</button>
+</details>
+<details><summary>Use a recovery code</summary>
+<form id="recover">
+<label for="recoveryInput">Saved recovery code</label>
+<input id="recoveryInput" type="password" required autocomplete="off" placeholder="DSR1-…">
+<button>Use recovery code</button>
+</form></details>
+</section>
+<div class="row" id="seal" hidden><small>Encrypted backups · Key in memory</small><button class="link" id="lock">Lock</button></div>
 <div id="signedout">
 <div id="remembered" hidden><strong id="savedName"></strong><small id="savedScope"></small>
 <button id="resume" class="primary">Reconnect and sync</button>
@@ -108,6 +141,33 @@ a{color:var(--accent);font-size:13px}
 <div><div class="row"><input id="auto" type="checkbox"><label for="auto">Auto-sync</label><label id="rate">Every <input type="number" id="interval" min="5" max="300" step="1" required value="15" aria-label="Sync interval in minutes"> min</label></div>
 <small id="autoNote" role="status"></small></div>
 </div>
+<details id="keys" hidden>
+<summary>Manage backup keys</summary>
+<p id="methods" role="status"></p>
+<div id="manage" hidden>
+<small>Changes apply to this library on every device. Someone with an old manifest and key may still decrypt backups.</small>
+<details id="editPhrase"><summary id="phraseAction">Add passphrase</summary>
+<form id="updatePhrase">
+<label for="newPhrase">New passphrase</label>
+<input id="newPhrase" type="password" required minlength="12" autocomplete="off" placeholder="At least 12 characters">
+<label for="confirmPhrase">Confirm new passphrase</label>
+<input id="confirmPhrase" type="password" required minlength="12" autocomplete="off">
+<button class="primary">Save passphrase</button>
+</form></details>
+<button id="newPasskey">Add passkey</button>
+<button id="generate">Create recovery code</button>
+<form id="activate" hidden>
+<strong>Save this code offline</strong>
+<small>Anyone with this code and the backup files can read your data. Keep it separate from Drive. Activation replaces any previous code.</small>
+<code id="code"></code>
+<label for="confirmCode">Re-enter the saved code</label>
+<input id="confirmCode" type="password" required autocomplete="off">
+<button class="primary">Activate recovery code</button>
+<button type="button" id="cancelCode">Cancel</button>
+</form>
+<div id="removeMethods"></div>
+</div>
+</details>
 <div class="actions"><button class="primary" id="sync">Sync now</button><button id="backup">Back up</button><button id="restore">Restore</button></div>
 <p id="warning" role="status"></p>
 </div>

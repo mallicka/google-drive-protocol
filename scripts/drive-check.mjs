@@ -2,7 +2,6 @@
 import { parseArgs } from "node:util";
 import { readFileSync, readdirSync, lstatSync } from "node:fs";
 import { join, relative } from "node:path";
-import { createHash } from "node:crypto";
 
 const usage =
   "node scripts/drive-check.mjs --origin https://app.example --mode browser|broker|supabase [--picker] [--callback-path /drive-callback.html] [--public-dir dist]";
@@ -132,20 +131,32 @@ function preflight() {
           file,
           "Possible server credential. Review privately before deploying.",
         );
+      if (/\bDSR1(?:[\s-]*[a-f0-9]){72}\b/i.test(body))
+        warn(
+          file,
+          "Possible backup recovery code. Remove it from public assets and review exposure.",
+        );
       if (!/\.html?$/i.test(name)) continue;
       for (const [tag] of body.matchAll(/<script\b[^>]*>/gi)) {
         const src = tag.match(
           /\bsrc\s*=\s*["']https:\/\/drive-sync-protocol\.vercel\.app\/v([^/]+)\/(drive-sync(?:-supabase)?\.min\.js)["']/i,
         );
         if (!src) continue;
-        const bytes = readFileSync(
-          new URL("../dist/" + src[2], import.meta.url),
-        );
-        const sri =
-          "sha384-" + createHash("sha384").update(bytes).digest("base64");
-        const version = JSON.parse(
+        const { driveSyncCDN } = JSON.parse(
           readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-        ).version;
+        );
+        const sri = driveSyncCDN.integrity[src[2]];
+        const version = driveSyncCDN.version;
+        if (
+          version === "0.6.0" &&
+          /<drive-sync-encrypted\b|<drive-sync\b[^>]*\bencryption\s*=/i.test(
+            body,
+          )
+        )
+          warn(
+            file,
+            "The published SDK cannot encrypt backups. Self-host the encryption preview.",
+          );
         if (
           src[1] !== version ||
           !tag
@@ -156,7 +167,7 @@ function preflight() {
         )
           warn(
             file,
-            "CDN tag differs from the packaged version, integrity hash or anonymous CORS setting.",
+            "CDN tag differs from the published version, integrity hash or anonymous CORS setting.",
           );
       }
     }

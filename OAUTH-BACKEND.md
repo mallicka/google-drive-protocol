@@ -10,6 +10,8 @@ Choose one backend per app. Both support the HTML widget, custom adapters, React
 
 **Why two public IDs are insufficient.** Supabase JS needs a [publishable key](https://supabase.com/docs/guides/api/api-keys) in addition to a project URL or reference. Supabase refreshes its app session and [leaves provider token renewal to the application](https://supabase.com/docs/guides/auth/social-login#provider-tokens). The Edge Function handles a separate Google [offline authorization code flow](https://developers.google.com/identity/protocols/oauth2/web-server). A Supabase Google login provider is optional. Google refresh tokens never enter the page.
 
+The broker protects OAuth credentials. [Backup encryption](ENCRYPTION.md) uses a separate local key and requires an unlock after reload. For encrypted apps self-host the 0.8.0 scripts in place of the published 0.6.0 examples here.
+
 ## Common setup
 
 Start with the [deployment checklist](DEPLOYMENT.md). From a skill ZIP, the paths below are relative to the extracted `drive-sync-protocol` folder. Copy server files into a private, durable application directory before configuring secrets. A skill update must never replace a server’s database or credentials.

@@ -1,4 +1,5 @@
-import { MAX_SIZE, type Packed } from "./archive.js";
+import type { FolderCipher } from "./encryption.js";
+import { MAX_SIZE, sha256Hex, type Packed } from "./archive.js";
 import { run } from "./jobs.js";
 import type { DriveRestClient } from "./drive-client.js";
 import type { BlobIndex, BlobEntry, SnapshotHistoryEntry } from "./types.js";
@@ -16,27 +17,56 @@ export async function publishMedia(
   drive: DriveRestClient,
   parent: string,
   local: Packed,
+  cipher?: FolderCipher,
+  history: SnapshotHistoryEntry[] = [],
 ): Promise<BlobIndex> {
   const paths = Object.keys(local.hashes);
   if (!paths.length) return {};
   const folderId = await drive.ensureSubfolder(parent, "blobs");
   const available = await drive.verifiedBlobs(folderId);
+  const logical = new Map<string, BlobEntry>();
+  if (cipher) {
+    // Reuse only authenticated history entries whose ciphertext still matches Drive.
+    for (const entry of history)
+      for (const blob of Object.values(entry.blobs ?? {})) {
+        const stored = available.get(blob.cipherHash!);
+        if (
+          stored &&
+          stored.fileId === blob.fileId &&
+          stored.sizeBytes === blob.sizeBytes + 28
+        )
+          logical.set(blob.hash, blob);
+      }
+  }
   const unique = new Map(paths.map((p) => [local.hashes[p], local.files[p]]));
   await batches([...unique], async ([hash, bytes]) => {
-    if (available.get(hash)?.sizeBytes === bytes.length) return;
+    const reusable = cipher ? logical : available;
+    if (reusable.get(hash)?.sizeBytes === bytes.length) return;
+    const content = cipher ? await cipher.seal("media:" + hash, bytes) : bytes;
+    if (content.length > MAX_SIZE)
+      throw Error("Encrypted media exceeds 256 MiB");
+    const digest = cipher ? await sha256Hex(content) : hash;
     const uploaded = await drive.uploadFile({
       folderId,
-      fileName: hash,
+      fileName: digest,
       mimeType: "application/octet-stream",
-      content: bytes,
-      blobHash: hash,
+      content,
+      blobHash: digest,
     });
-    if (uploaded.sha256Checksum && uploaded.sha256Checksum !== hash)
+    if (uploaded.sha256Checksum && uploaded.sha256Checksum !== digest)
       throw new Error("Uploaded media checksum mismatch");
-    available.set(hash, { hash, fileId: uploaded.id, sizeBytes: bytes.length });
+    reusable.set(hash, {
+      hash,
+      ...(cipher ? { cipherHash: digest } : {}),
+      fileId: uploaded.id,
+      sizeBytes: bytes.length,
+    });
   });
   return Object.fromEntries(
-    paths.map((path) => [path, available.get(local.hashes[path])!]),
+    paths.map((path) => [
+      path,
+      (cipher ? logical : available).get(local.hashes[path])!,
+    ]),
   );
 }
 
@@ -45,6 +75,7 @@ export async function resolveMedia(
   index: BlobIndex,
   local?: Packed,
   worker = true,
+  cipher?: FolderCipher,
 ) {
   const cache = new Map<string, Uint8Array>();
   if (local)
@@ -59,7 +90,15 @@ export async function resolveMedia(
     const batch = missing.slice(i, i + 5);
     const pending: Record<string, Uint8Array> = {};
     await batches(batch, async (b) => {
-      const bytes = await drive.downloadBinary(b.fileId, b.sizeBytes);
+      const stored = await drive.downloadBinary(
+        b.fileId,
+        b.sizeBytes + (cipher ? 28 : 0),
+      );
+      if (cipher && (await sha256Hex(stored)) !== b.cipherHash)
+        throw Error("Encrypted media checksum mismatch");
+      const bytes = cipher
+        ? await cipher.open("media:" + b.hash, stored)
+        : stored;
       if (bytes.length !== b.sizeBytes)
         throw new Error("Media length mismatch");
       pending[b.hash] = bytes;

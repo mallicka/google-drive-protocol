@@ -20,6 +20,15 @@ import {
   WriteAccessError,
   SnapshotUnavailableError,
 } from "./drive-client.js";
+import {
+  passphraseKey,
+  passkeyKey,
+  recoveryKey,
+  generateRecoveryCode,
+  type BackupKey,
+  type KeySettings,
+  type UnlockMethod,
+} from "./encryption.js";
 import { markup } from "./dialog.js";
 import { createBrokerAuth } from "./backend.js";
 import { AuthRequiredError, loadGoogleIdentity } from "./auth.js";
@@ -71,7 +80,9 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
   private picker?: AbortController;
   private get targetKey() {
     return (
-      "__drive_sync__:target:" +
+      (this.engine.encrypted
+        ? "__drive_sync__:target:encrypted:"
+        : "__drive_sync__:target:") +
       JSON.stringify([this.engine.clientId, this.engine.appName])
     );
   }
@@ -188,7 +199,174 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       this.message("Settings are available for this session only.");
     }
   }
+  private keySettings?: KeySettings;
+  private get keys() {
+    return this.get("keys") as HTMLDetailsElement;
+  }
+  private clearCode() {
+    (this.get("activate") as HTMLFormElement).reset();
+    this.get("activate").hidden = true;
+    this.get("code").textContent = "";
+    this.get("generate").hidden = false;
+  }
+  private clearKeys() {
+    this.keySettings = undefined;
+    this.clearCode();
+    for (const id of ["unlock", "recover", "updatePhrase"])
+      (this.get(id) as HTMLFormElement).reset();
+    (this.get("editPhrase") as HTMLDetailsElement).open = false;
+    this.get("methods").textContent = "";
+    this.get("manage").hidden = true;
+    this.get("removeMethods").replaceChildren();
+  }
+  private closeKeys() {
+    this.keys.open = false;
+    this.clearKeys();
+  }
+  private showKeys(settings: KeySettings) {
+    this.clearKeys();
+    if (
+      !this.keys.open ||
+      !this.dialog.open ||
+      this.destination?.folderId !== settings.folderId
+    )
+      return;
+    const { current, methods, legacy, canManage } = settings;
+    const label: Record<UnlockMethod, string> = {
+      passphrase: "passphrase",
+      passkey: "passkey",
+      recovery: "recovery code",
+      key: "app key",
+    };
+    this.get("methods").textContent = legacy
+      ? "This library uses the original single key format. Create a separate encrypted library to add recovery."
+      : "Unlocked with " +
+        label[current] +
+        ". Available methods include " +
+        methods.map((m) => label[m]).join(", ") +
+        ". " +
+        (!canManage
+          ? "Only the folder owner with write access can change keys."
+          : current === "recovery"
+            ? "Set a new primary method, then lock and test it."
+            : "");
+    if (!canManage) return;
+    this.keySettings = settings;
+    this.get("manage").hidden = false;
+    this.get("phraseAction").textContent = methods.includes("passphrase")
+      ? "Replace passphrase"
+      : "Add passphrase";
+    this.get("newPasskey").textContent = methods.includes("passkey")
+      ? "Replace passkey"
+      : "Add passkey";
+    this.get("generate").textContent = methods.includes("recovery")
+      ? "Replace recovery code"
+      : "Create recovery code";
+    for (const method of methods) {
+      if (
+        method === current ||
+        !methods.some((m) => m !== method && m !== "recovery")
+      )
+        continue;
+      const button = document.createElement("button");
+      button.className = "link";
+      button.textContent = "Remove " + label[method];
+      button.onclick = () =>
+        this.task(async () => {
+          const answer = await this.ask(
+            "Remove " + label[method] + "?",
+            "Keep another working key offline. Devices using this method will need to unlock again.",
+            [
+              ["Cancel", "abort"],
+              ["Remove", "use-local"],
+            ],
+          );
+          if (answer !== "use-local" || this.keySettings !== settings) return;
+          this.showKeys(await this.engine.removeUnlockMethod(settings, method));
+          this.message("Unlock method removed.");
+        }, true);
+      this.get("removeMethods").append(button);
+    }
+  }
+  private setMethod(getKey: () => Promise<BackupKey>) {
+    const settings = this.keySettings;
+    if (!settings) return;
+    return this.task(async () => {
+      const key = await getKey();
+      if (this.keySettings !== settings || !this.keys.open || !this.dialog.open)
+        return;
+      const updated = await this.engine.setUnlockMethod(settings, key);
+      this.showKeys(updated);
+      this.message(
+        "Unlock method saved. Test it before discarding your other keys.",
+      );
+    }, true);
+  }
+  private setupKeys() {
+    this.keys.ontoggle = () => {
+      this.clearKeys();
+      if (!this.keys.open) return;
+      if (this.pending) {
+        this.keys.open = false;
+        return;
+      }
+      this.get("methods").textContent = "Checking backup keys…";
+      void this.task(async () => {
+        try {
+          const remote = await this.engine.fetchManifest();
+          if (!this.dialog.open || !this.keys.open) return;
+          this.loaded(remote);
+          if (remote.keySettings) this.showKeys(remote.keySettings);
+          else this.closeKeys();
+        } catch (error) {
+          this.closeKeys();
+          throw error;
+        }
+      }, true);
+    };
+    this.get("updatePhrase").onsubmit = (e) => {
+      e.preventDefault();
+      const phrase = (this.get("newPhrase") as HTMLInputElement).value;
+      const confirm = (this.get("confirmPhrase") as HTMLInputElement).value;
+      (this.get("updatePhrase") as HTMLFormElement).reset();
+      if (phrase !== confirm)
+        return this.message("Passphrases do not match.", true);
+      void this.setMethod(() => passphraseKey(phrase));
+    };
+    this.get("newPasskey").onclick = () =>
+      this.setMethod(() =>
+        passkeyKey({ create: true, label: this.engine.appName + " backups" }),
+      );
+    this.get("generate").onclick = () =>
+      this.task(async () => {
+        const settings = this.keySettings;
+        const code = await generateRecoveryCode();
+        if (!settings || this.keySettings !== settings || !this.keys.open)
+          return;
+        this.get("code").textContent = code;
+        this.get("generate").hidden = true;
+        this.get("activate").hidden = false;
+      }, true);
+    this.get("cancelCode").onclick = () => this.clearCode();
+    this.get("activate").onsubmit = (e) => {
+      e.preventDefault();
+      const input = this.get("confirmCode") as HTMLInputElement;
+      const code = input.value;
+      input.value = "";
+      if (
+        !code ||
+        code.replace(/[\s-]/g, "").toUpperCase() !==
+          this.get("code").textContent?.replaceAll("-", "")
+      )
+        return this.message(
+          "That code does not match. Check your saved copy.",
+          true,
+        );
+      void this.setMethod(() => recoveryKey(code));
+    };
+  }
   private forgetTarget() {
+    this.closeKeys();
     this.get("replaceFolder").hidden = true;
     window.clearTimeout(this.timer);
     this.destination = undefined;
@@ -335,7 +513,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     if (
       this.pending ||
       (this.dialog.open &&
-        (this.settings || !this.get("destination").hidden)) ||
+        (this.settings || this.keys.open || !this.get("destination").hidden)) ||
       document.hidden ||
       !navigator.onLine ||
       !this.engine.canAutoSync
@@ -376,6 +554,53 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     this.dialog.oncancel = (e) => {
       e.preventDefault();
       this.close();
+    };
+    this.setupKeys();
+    const useKey = async (getKey: () => Promise<BackupKey>) => {
+      const engine = this.engine;
+      await this.task(async () => {
+        const key = await getKey();
+        if (this.current !== engine || !this.dialog.open || !this.isConnected)
+          return;
+        engine.unlock(key);
+        this.message(
+          "Key ready. Connecting checks it against existing backups.",
+        );
+      });
+      if (this.current === engine && !engine.locked && engine.persistent)
+        this.listen();
+    };
+    this.get("unlock").onsubmit = (event) => {
+      event.preventDefault();
+      const phrase = (this.get("phrase") as HTMLInputElement).value;
+      const repeat = (this.get("repeat") as HTMLInputElement).value;
+      (this.get("unlock") as HTMLFormElement).reset();
+      if (phrase !== repeat)
+        return this.message("Passphrases do not match.", true);
+      void useKey(() => passphraseKey(phrase));
+    };
+    this.get("recover").onsubmit = (e) => {
+      e.preventDefault();
+      const input = this.get("recoveryInput") as HTMLInputElement;
+      const code = input.value;
+      input.value = "";
+      void useKey(() => recoveryKey(code));
+    };
+    this.get("passkey").onclick = () => void useKey(() => passkeyKey());
+    this.get("enroll").onclick = () =>
+      void useKey(() =>
+        passkeyKey({ create: true, label: this.engine.appName + " backups" }),
+      );
+    this.get("lock").onclick = () => {
+      try {
+        this.engine.lock();
+        this.forgetTarget();
+        this.historyList();
+        this.message("Backups locked. Local app data is still accessible.");
+        this.render();
+      } catch (e) {
+        this.error(e);
+      }
     };
     this.get("setup").onsubmit = (e) => {
       e.preventDefault();
@@ -423,6 +648,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
         this.loaded(await this.engine.fetchManifest());
       });
     this.get("change").onclick = () => {
+      this.closeKeys();
       const form = this.get("destination");
       form.hidden = !form.hidden;
       this.get("change").textContent = form.hidden ? "Change folder" : "Cancel";
@@ -614,7 +840,14 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     ).DriveSyncSupabase;
     if ((projectId || url) && (!sb || endpoint))
       throw Error("Load the Supabase extension and select only one backend.");
+    const encryption =
+      this.localName === "drive-sync-encrypted"
+        ? "required"
+        : this.getAttribute("encryption");
+    if (encryption !== null && encryption !== "required")
+      throw Error('Use encryption="required" for encrypted backups.');
     const common = {
+      encryption: encryption === null ? undefined : ("required" as const),
       session: endpoint
         ? createBrokerAuth({ clientId, endpoint })
         : projectId || url
@@ -657,6 +890,12 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     });
   }
   set engine(engine: DriveSyncEngine<any>) {
+    if (
+      (this.localName === "drive-sync-encrypted" ||
+        this.hasAttribute("encryption")) &&
+      !engine.encrypted
+    )
+      throw Error("Supply an encryption-enabled Drive engine.");
     if (this.current === engine) return;
     this.picker?.abort();
     this.unsubscribe?.();
@@ -707,6 +946,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
         if (
           !this.isConnected ||
           this.current !== engine ||
+          engine.locked ||
           this.pending ||
           engine.isAuthenticated()
         )
@@ -744,6 +984,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       });
   }
   disconnectedCallback() {
+    this.closeKeys();
     this.picker?.abort();
     window.removeEventListener("storage", this.storageChanged);
     window.clearTimeout(this.timer);
@@ -788,10 +1029,12 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
         "disconnect",
       ])
         this.get(id).hidden = true;
-      this.error(e);
+      this.message(e instanceof Error ? e.message : String(e), true);
+      this.emit("sync-error", e);
     }
   }
   close() {
+    this.closeKeys();
     if (this.picker) {
       this.picker.abort();
       this.emit("sync-close");
@@ -823,8 +1066,9 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     }
     this.loaded(await this.engine.fetchManifest());
   }
-  private async task(fn: () => Promise<void>) {
+  private async task(fn: () => Promise<void>, editingKeys = false) {
     if (this.pending) return;
+    if (!editingKeys && this.keys.open) this.closeKeys();
     this.pending = true;
     this.message("");
     this.render();
@@ -869,7 +1113,11 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       ? "Refresh tokens stored on server"
       : "Tokens stay in memory";
     this.get("cancel").hidden = !this.engine.clientId;
-    this.get("signedout").hidden = signedIn || this.settings;
+    this.get("secure").hidden = !this.engine.locked || this.settings;
+    this.get("seal").hidden = !this.engine.encrypted || this.engine.locked;
+    if (this.engine.locked) this.get("status").textContent = "Locked";
+    this.get("signedout").hidden =
+      signedIn || this.settings || this.engine.locked;
     const saved = this.connection();
     this.get("remembered").hidden = !saved;
     this.get("connect").textContent = saved
@@ -891,8 +1139,16 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     this.get("help").hidden = signedIn && !this.settings;
     this.get("privacy").hidden = signedIn;
     if (signedIn) this.historyList();
+    else if (this.engine.encrypted) this.get("list").replaceChildren();
     const dest = this.destination;
     const email = this.engine.accountEmail;
+    this.keys.hidden =
+      !signedIn ||
+      !dest ||
+      !this.manifest?.rev ||
+      !this.engine.encrypted ||
+      this.settings;
+    if (this.keys.hidden && this.keys.open) this.closeKeys();
     this.get("account").hidden = !email;
     this.get("account").textContent = email || "";
     this.get("expanded").hidden = !this.engine.allowSharedDriveAccess;
@@ -1036,7 +1292,10 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     if (c.remoteManifest.rev)
       choices.push(
         ["Use Drive", "use-remote"],
-        ["Download both", "download-both"],
+        [
+          this.engine.encrypted ? "Download both unencrypted" : "Download both",
+          "download-both",
+        ],
       );
     return this.ask(
       "Choose a version",
@@ -1080,6 +1339,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
 declare global {
   interface HTMLElementTagNameMap {
     "drive-sync": DriveSyncElement;
+    "drive-sync-encrypted": DriveSyncElement;
   }
 }
 export function defineDriveSync(tag = "drive-sync") {
@@ -1092,3 +1352,4 @@ export function defineDriveSync(tag = "drive-sync") {
     );
 }
 defineDriveSync();
+defineDriveSync("drive-sync-encrypted");

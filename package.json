@@ -1,6 +1,6 @@
 {
   "name": "drive-sync-protocol",
-  "version": "0.6.0",
+  "version": "0.8.0",
   "description": "Local-first Google Drive sync with versioned ZIP snapshots for browser apps",
   "license": "MIT",
   "type": "module",
@@ -43,7 +43,9 @@
     "DEPLOYMENT.md",
     "agents/openai.yaml",
     "scripts/drive-check.mjs",
-    "examples/indexeddb.ts"
+    "examples/indexeddb.ts",
+    "ENCRYPTION.md",
+    "examples/encrypted.html"
   ],
   "scripts": {
     "broker": "node --env-file=broker/.env broker/server.mjs",
@@ -72,6 +74,13 @@
   "peerDependenciesMeta": {
     "react": {
       "optional": true
+    }
+  },
+  "driveSyncCDN": {
+    "version": "0.6.0",
+    "integrity": {
+      "drive-sync.min.js": "sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ",
+      "drive-sync-supabase.min.js": "sha384-zFaDdi3xjENQgbPB+QTLvUyWvbioi/m5hvPyYUCZvp5zqn3jhJICr5nSD50LgnP8"
     }
   }
 }

@@ -44,6 +44,7 @@
       (await adapter.exportState()).files["a/b.ogg"][2] === 255,
       "OPFS rollback after database failure",
     );
+    const encrypted = location.pathname === "/test-encrypted";
     const records = [];
     window.fetch = async (url, req) => {
       const u = new URL(url),
@@ -56,7 +57,7 @@
               ? [{ id: "f" }]
               : records.filter((x) => x.name === "manifest.json"),
         });
-      if (req.method === "POST") {
+      if (req.method === "POST" || req.method === "PATCH") {
         const boundary = req.headers.get("Content-Type").split("boundary=")[1];
         const bytes = new Uint8Array(await req.body.arrayBuffer());
         const raw = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
@@ -66,21 +67,53 @@
           start,
           raw.lastIndexOf("\r\n--" + boundary),
         );
-        records.push({ ...info, id: String(records.length), content });
-        return Response.json({ id: records.at(-1).id });
+        const id =
+          req.method === "POST"
+            ? String(records.length)
+            : u.pathname.split("/").at(-1);
+        records[Number(id)] = { ...records[Number(id)], ...info, id, content };
+        return Response.json({ id });
       }
       return new Response(
         records[Number(u.pathname.split("/").at(-1))].content,
       );
     };
-    const engine = api.createDriveSync({
+    const config = {
       appName: name,
       deduplicateBlobs: false,
       clientId: "test",
       adapter,
       getAccessToken: async () => "test",
       schema: { parse: (v) => v },
+    };
+    let engine = api.createDriveSync({
+      ...config,
+      ...(encrypted ? { encryption: "required" } : {}),
     });
+    if (encrypted) {
+      const widget = document.createElement("drive-sync-encrypted");
+      widget.engine = engine;
+      document.body.append(widget);
+      widget.showModal();
+      const part = (id) => widget.shadowRoot.getElementById(id);
+      check(
+        engine.locked &&
+          !part("secure").hidden &&
+          part("connect").parentElement.hidden,
+        "encrypted controls start locked",
+      );
+      part("phrase").value = part("repeat").value =
+        "disposable browser test data";
+      part("unlock").requestSubmit();
+      for (let i = 0; engine.locked && i < 100; i++)
+        await new Promise((r) => setTimeout(r, 20));
+      check(
+        !engine.locked && !part("phrase").value && !part("repeat").value,
+        "widget unlock clears inputs",
+      );
+      widget.close();
+      widget.remove();
+    }
     const head = await engine.push();
     check(
       head.rev === 1 && records.length === 2,
@@ -90,6 +123,120 @@
       (await engine.sync()).rev === 1 && records.length === 2,
       "deterministic no-op sync",
     );
+    if (encrypted) {
+      const envelope = JSON.parse(new TextDecoder().decode(records[1].content));
+      check(
+        envelope.protocolVersion === "4.0" &&
+          envelope.slots.length === 1 &&
+          !envelope.history &&
+          !new TextDecoder().decode(records[0].content).includes("a/b.ogg"),
+        "sealed manifest, ZIP and attachment paths",
+      );
+      const widget = document.createElement("drive-sync-encrypted");
+      widget.engine = engine;
+      document.body.append(widget);
+      widget.showModal();
+      const part = (id) => widget.shadowRoot.getElementById(id);
+      const wait = async (fn, step) => {
+        for (let i = 0; i < 250; i++) {
+          if (fn()) return;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        throw Error(step + " " + part("message").textContent);
+      };
+      part("connect").click();
+      await wait(
+        () => !part("keys").hidden && !part("connect").disabled,
+        "connect",
+      );
+      part("keys").open = true;
+      await wait(
+        () => !part("manage").hidden && !part("generate").disabled,
+        "manage keys",
+      );
+      part("generate").click();
+      await wait(() => part("code").textContent, "get code");
+      const saved = part("code").textContent;
+      part("confirmCode").value = "mistyped";
+      part("activate").requestSubmit();
+      check(
+        part("message").textContent.includes("does not match") &&
+          JSON.parse(new TextDecoder().decode(records[1].content)).slots
+            .length === 1,
+        "recovery confirmation blocks typos",
+      );
+      part("confirmCode").value = saved;
+      part("activate").requestSubmit();
+      await wait(
+        () => part("message").textContent.includes("method saved"),
+        "activate",
+      );
+      check(
+        !part("code").textContent && !part("confirmCode").value,
+        "recovery code cleared after activation",
+      );
+      part("generate").click();
+      await wait(() => part("code").textContent, "get new code");
+      widget.close();
+      check(
+        !part("code").textContent,
+        "closing discards unconfirmed replacement",
+      );
+      widget.showModal();
+      await wait(() => !part("lock").disabled, "lock ready");
+      part("lock").click();
+      part("recoveryInput").value = saved;
+      part("recover").requestSubmit();
+      await wait(() => !engine.locked && !part("connect").disabled, "recover");
+      part("connect").click();
+      await wait(
+        () => !part("keys").hidden && !part("connect").disabled,
+        "reconnect",
+      );
+      part("keys").open = true;
+      await wait(
+        () => !part("manage").hidden && !part("generate").disabled,
+        "manage keys after recovery",
+      );
+      check(
+        !part("recoveryInput").value &&
+          part("methods").textContent.includes("Unlocked with recovery code"),
+        "widget recovery across lock",
+      );
+      part("editPhrase").open = true;
+      part("newPhrase").value = part("confirmPhrase").value =
+        "updated disposable browser test data";
+      part("updatePhrase").requestSubmit();
+      await wait(
+        () => part("message").textContent.includes("method saved"),
+        "update phrase",
+      );
+      check(
+        records.length === 2 && !part("newPhrase").value,
+        "passphrase change preserves snapshot count",
+      );
+      widget.close();
+      widget.remove();
+      engine.lock();
+      check(engine.locked, "key removed on lock");
+      const wrong = api.createDriveSync({
+        ...config,
+        encryptionKey: await api.passphraseKey("different browser test key"),
+      });
+      let rejected = false;
+      try {
+        await wrong.pull();
+      } catch (e) {
+        rejected = e instanceof api.BackupEncryptionError;
+      }
+      check(rejected, "wrong key blocks restore");
+      engine = api.createDriveSync({
+        ...config,
+        encryptionKey: await api.passphraseKey(
+          "updated disposable browser test data",
+        ),
+      });
+    }
     await adapter.importState({ data: { cards: [] }, files: {} });
     await engine.pull();
     const after = await adapter.exportState();
@@ -107,6 +254,15 @@
     window.fetch = originalFetch;
     localStorage.removeItem(name);
     localStorage.removeItem(meta);
+    localStorage.removeItem(
+      "__drive_sync__:" +
+        JSON.stringify([
+          "test",
+          name,
+          "AppSync - " + name + " (encrypted)",
+          "encrypted-v3",
+        ]),
+    );
     indexedDB.deleteDatabase(name);
     await root.removeEntry(name, { recursive: true }).catch(() => {});
   }

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "AppSync - Notes (encrypted)",
+    "mimeType": "application/vnd.google-apps.folder",
+    "id": "id1"
+  },
+  {
+    "name": "snapshot-58bed0ae-54f7-4cf1-a259-567de8fa0f14.zip",
+    "mimeType": "application/zip",
+    "parents": [
+      "id1"
+    ],
+    "appProperties": {
+      "driveSyncV1": "e2a5ac6a1278bcb327d28db3480a9d006fe9ceab52cf41bc76cda75860dda58d"
+    },
+    "capabilities": {
+      "canDownload": true,
+      "canModifyContent": true
+    },
+    "content": "UEsDBBQAAAAAAM6CjV37ku2MogAAAKIAAAAKAAAAc2VhbGVkLmJpbm57bckD9lEFArSTDy3KWNsiwc+sb/xadJhdJuDCTvFfWRvvvyvEgas3FKFS/dxosH+g+w5lEEomFhvo8LkPVtCsKppwlHJum1ZFco6CdCs8Omopv70Bs5mOaeIhJhHFdCKxcU5U0DlwV1COSdW5RC5sF8mPQZ+yPAKSYt8LC4YQhm0HDbZsD4Pf9EJ2Syzb30ZFTS5x5rr7CFXjanPFr1luplBLAQIUABQAAAAAAM6CjV37ku2MogAAAKIAAAAKAAAAAAAAAAAAAAAAAAAAAABzZWFsZWQuYmluUEsFBgAAAAABAAEAOAAAAMoAAAAAAA==",
+    "id": "id2",
+    "version": "1",
+    "size": "280",
+    "sha256Checksum": "e2a5ac6a1278bcb327d28db3480a9d006fe9ceab52cf41bc76cda75860dda58d"
+  },
+  {
+    "name": "manifest.json",
+    "mimeType": "application/json",
+    "parents": [
+      "id1"
+    ],
+    "capabilities": {
+      "canDownload": true,
+      "canModifyContent": true
+    },
+    "content": "eyJwcm90b2NvbFZlcnNpb24iOiIzLjAiLCJrZGYiOiJQQktERjItU0hBMjU2LTYwMDAwMCIsInNhbHQiOiJCb3EvQmNwdWVNNGo5WnBMckhwUFJBPT0iLCJzZWFsZWQiOiJydC9YOXdFdEpkUmFmUjl4MzFFem5FcmxPaElsMm1MTnI2a2U1RnVJdGQxdnVUUlB3N0ZmWktPODhUb2ozdjZxMG0vQURBcWFhYWZweWV4OWZtMXV4MHhVRHBjWXpDby9PNmpDeE56bTNwUXYrbGN3TktDVzg0KzJrbWNaVjl1UE9mUXNHckZPekV4M3Q5UTN1NUlPQUQrcGpwWS83bjE4R3U3QUN5YThOdVcvN0ZhRDdIWXJBc2JyWVByOWFHaGh1QkFEdUl6bUhqcTVXTCttcENXOFpuU2xQeVBDd0cxTkk1MkY4amtXMGIydlVnWkxhYXpBV3ZLT3dmeTZjUjBETXY0UGtEdWNZdWs4TENNRVRQZEtKcTZ1Z29sRk52ODgySGRVQmRQNXpYVUpCSEgranNQZHc0VzVtVk1kWlJKWmhsVEw1UFZRTGZFdkFIcFlIbEFNRDBWenkzc2NwNlZHRys3YXVGakZUUUlxZ1I0cXp3M1BxZXNPdXZDK2ErMlBwbEY3bm9NUzErSU5GRURaZ0hvem8ybHVGckxlZjQ2VnBMczhwNEVHMGF5L0xZNVMwRGE2czZ6SThOOVNKbDdOd0FHSEFWRWNpanJhQVRGaWNnV2U4eksyK3IydFhsUjVsNGROaEd3b0VlV0RYTHE4Wm9Qby8xSExNTUVoUlA3em13bmpFVWlpMmF2NHVmMjFLNG9wSlVVaTlHb1IycTNyUExET21aN0phSVpmTXpQRmVhMVBNaUtVaUhMV0M3R01acUM4ZDRSWW9NVDFBVlI0dlZBL0c3OC9MYWhObWxmWnBCMHlYVVNmeW1makVNUW8wblJLSDEwa3BBRmsyS291S0NMN3psMyswVzdvZkRYbTZkV0t0UnlFaVdWbEIyeUFYbkI3ZXlrV2JKaTAvMTE3R1hKbFk1WWVuV1ErdDJqQUQ4Y1ZjY1J4UTFYa0drY1RlVGJCMXpPbFNxMm1vRSt1VVlidklFYlRUWkFRM3Brd0FLY2VScUdXblR5cWlLNUlQMWR6aEJRZWNodEYwS2YzeWExLzVSdWtyV0ljQk9GTVk1YjROd3FHMjJrejgwOFVYY1oxYTBORksvTDNGTXU0QTJZZGtlaEk5OURvUVE9PSJ9",
+    "id": "id3",
+    "version": "1",
+    "size": "948",
+    "sha256Checksum": "81d507e3bd491e1f0fbda881b575c4a68ee716ccd6c15ecf8dd92c5639025266"
+  }
+]

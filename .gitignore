@@ -13,3 +13,4 @@ supabase/functions/.env*
 !broker/.env.example
 
 drive-sync-protocol-skill-*.zip
+drive-sync-protocol-browser-*.zip

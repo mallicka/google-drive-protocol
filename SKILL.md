@@ -1,13 +1,17 @@
 ---
 name: drive-sync-protocol
-description: Integrate, deploy or troubleshoot Drive Sync Protocol in a local-first browser app. Use for user-owned Google Drive backups, shared AppSync folders, auto-sync, snapshot recovery or persistent Drive OAuth in HTML, React, localStorage, IndexedDB and OPFS apps.
+description: Integrate, deploy or troubleshoot Drive Sync Protocol in a local-first browser app. Use for user-owned Google Drive backups, shared AppSync folders, auto-sync, snapshot recovery or encrypted backups or persistent Drive OAuth in HTML, React, localStorage, IndexedDB and OPFS apps.
 ---
 
-# Drive Sync Protocol · v0.6.0
+# Drive Sync Protocol · v0.8.0
 
 Keep the app usable offline. Sync one explicitly scoped local dataset to a versioned Google Drive folder. This is whole-library reconciliation. A shared folder can distribute an entire library, including retained history. It does not merge individual records.
 
 Resolve links and helper paths relative to this skill. Edit the target app in its own workspace. The portable distribution includes the matching SDK tarball and backend sources. If given only this file, the CDN snippet below works for browser auth. Obtain the matching package or [source checkout](https://github.com/mallicka/google-drive-protocol) before attempting persistent auth or package imports. Check its version.
+
+## Encryption decision
+
+If the user asks for privacy, passkeys or encrypted backups, read [encryption and recovery](ENCRYPTION.md) first. Use the downloadable 0.8.0 SDK or self-host its browser script. The pinned public 0.6.0 scripts below do **not** support backup encryption. Never let a missing key, unavailable extension or older SDK silently select plaintext. Use `<drive-sync-encrypted>` or `encryption: "required"` and verify `engine.encrypted` before connecting. Keep secrets out of markup and persistent app data. For new encrypted libraries, offer **Manage backup keys** after the first backup. Confirm an offline recovery code before activation. Never ask users to send a code, phrase or PRF result to an assistant. For custom UI use the [key management API](ENCRYPTION.md#manage-unlock-methods). Test a fresh session with only the code and Drive access, replace the phrase, then restore an older revision with its attachments. Verify that key changes leave the history and object IDs intact. Test wrong-key rejection and lock with disposable records. Preserve 0.7 libraries in their original format. Key replacement cannot revoke previously copied keys and manifests. Keep plaintext exports separate. Do not present this preview as audited protection for regulated data.
 
 ## 1. Discover the real persistence boundary
 
@@ -28,7 +32,7 @@ Resolve links and helper paths relative to this skill. Edit the target app in it
 | Existing Supabase users or optional anonymous sign-in | [Supabase JS + Edge Function](OAUTH-BACKEND.md#supabase-with-an-edge-function). Use the existing signed-in client for multiple devices. |
 | Host already supplies Google access tokens | Use `getAccessToken` alone. The host owns renewal, sign-out and consent. SDK expanded-grant controls are disabled. |
 
-For a bundler copy the included `drive-sync-protocol-0.6.0.tgz` into the **app's** versioned `vendor/` directory, then install `npm install ./vendor/drive-sync-protocol-0.6.0.tgz` or the project equivalent. Keep the tarball and lockfile available to CI. In a source checkout use `npm ci` then `npm pack` to generate it. Avoid relying on a public registry release or an absolute path into the agent's home.
+For a bundler copy the included `drive-sync-protocol-0.8.0.tgz` into the **app's** versioned `vendor/` directory, then install `npm install ./vendor/drive-sync-protocol-0.8.0.tgz` or the project equivalent. Keep the tarball and lockfile available to CI. In a source checkout use `npm ci` then `npm pack` to generate it. Avoid relying on a public registry release or an absolute path into the agent's home.
 
 For a single HTML file use this exact script and adapt the key and app name. Omit `client-id` only for browser auth if users will supply their own ID. To mirror raw strings, replace `storage-key` with `key-prefix="notes:"`. Never use both.
 

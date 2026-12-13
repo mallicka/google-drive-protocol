@@ -25,7 +25,18 @@ import {
   type ConflictContext,
 } from "./types.js";
 
+import {
+  BackupVault,
+  BackupEncryptionError,
+  type KeySettings,
+  type BackupKey,
+  type UnlockMethod,
+  type Envelope,
+} from "./encryption.js";
+import { sha256Hex } from "./archive.js";
+
 interface Remote {
+  keySettings?: KeySettings;
   folderId: string;
   folderName: string;
   canWrite: boolean;
@@ -62,6 +73,35 @@ function zipBlob(bytes: Uint8Array) {
 }
 
 export class DriveSyncEngine<T> {
+  #vault?: BackupVault;
+  #envelopes = new WeakMap<Remote, Envelope>();
+  private cipherFor(remote: Remote) {
+    const vault = this.requireKey();
+    if (!vault) return;
+    const envelope = this.#envelopes.get(remote);
+    if (remote.manifestFileId && !envelope) throw new BackupEncryptionError();
+    return vault.folder(remote.folderId, envelope);
+  }
+  readonly encrypted: boolean;
+  get locked() {
+    return this.encrypted && !this.#vault;
+  }
+  unlock(key: BackupKey) {
+    if (this.busy || !this.locked)
+      throw new BackupEncryptionError(
+        "Lock this library before changing keys.",
+      );
+    this.#vault = new BackupVault(key, this.appName);
+  }
+  lock() {
+    if (this.busy) throw Error("Wait for sync to finish before locking.");
+    if (this.encrypted) this.disconnect(false, true);
+  }
+  private requireKey() {
+    if (this.locked)
+      throw new BackupEncryptionError("Unlock encrypted backups first.");
+    return this.#vault;
+  }
   private auth: GoogleBrowserAuth;
   private primary: DriveRestClient;
   private account?: { id: string; email: string };
@@ -145,6 +185,15 @@ export class DriveSyncEngine<T> {
   private state: SyncStatus = "idle";
   constructor(private config: DriveSyncConfig<T>) {
     this.config = { ...config };
+    if (config.encryption !== undefined && config.encryption !== "required")
+      throw new BackupEncryptionError("Invalid encryption setting.");
+    this.encrypted =
+      config.encryption === "required" ||
+      Object.hasOwn(config, "encryptionKey");
+    if (Object.hasOwn(config, "encryptionKey")) {
+      this.unlock(config.encryptionKey!);
+      delete this.config.encryptionKey;
+    }
     if (
       config.session &&
       (config.getAccessToken || config.session.clientId !== config.clientId)
@@ -166,13 +215,16 @@ export class DriveSyncEngine<T> {
       throw new Error("Invalid deviceId");
     if (!!config.adapter.getMeta !== !!config.adapter.setMeta)
       throw new Error("Supply getMeta and setMeta together");
-    this.folderName = config.folderName ?? "AppSync - " + config.appName;
+    this.folderName =
+      config.folderName ??
+      "AppSync - " + config.appName + (this.encrypted ? " (encrypted)" : "");
     this.metaKey =
       "__drive_sync__:" +
       JSON.stringify([
         config.clientId,
         config.appName,
         config.folderId ?? this.folderName,
+        ...(this.encrypted ? ["encrypted-v3"] : []),
       ]);
     this.id = config.deviceId ?? crypto.randomUUID();
     this.auth = new GoogleBrowserAuth(
@@ -205,6 +257,7 @@ export class DriveSyncEngine<T> {
   get canAutoSync() {
     return (
       !this.busy &&
+      !this.locked &&
       this.isAuthenticated() &&
       (this.config.canAutoSync?.() ?? true)
     );
@@ -240,6 +293,7 @@ export class DriveSyncEngine<T> {
         this.clientId,
         this.appName,
         this.config.folderId ?? this.folderName,
+        ...(this.encrypted ? ["encrypted-v3"] : []),
       ]);
     this.memory = null;
     this.id = this.config.deviceId ?? crypto.randomUUID();
@@ -292,6 +346,7 @@ export class DriveSyncEngine<T> {
     else this.memory = value;
   }
   private async exclusive<R>(fn: () => Promise<R>, lock = true) {
+    this.requireKey();
     if (this.busy) throw new Error("Sync already in progress");
     this.busy = true;
     try {
@@ -327,6 +382,7 @@ export class DriveSyncEngine<T> {
     }, false);
   }
   disconnect(revoke = false, localOnly = false) {
+    this.#vault = undefined;
     if (revoke && this.grant && !this.auth.isAuthenticated())
       this.grant.auth.signOut(true);
     this.clearGrant();
@@ -341,6 +397,7 @@ export class DriveSyncEngine<T> {
     folderId: string,
     info?: Awaited<ReturnType<DriveRestClient["folderInfo"]>>,
     client = this.drive,
+    verifier?: BackupVault,
   ): Promise<Remote> {
     const { appName } = this.config;
     const folderName = info?.name ?? this.folderName;
@@ -371,21 +428,57 @@ export class DriveSyncEngine<T> {
     if (file.mimeType !== "application/json")
       throw new Error("Unexpected manifest file type");
     const { data, etag, hash } = await client.readJson(file.id);
-    const manifest = DriveManifestSchema.parse(data);
+    const vault = verifier ?? this.requireKey();
+    if (
+      !vault &&
+      ["3.0", "4.0"].includes(
+        (data as { protocolVersion?: string })?.protocolVersion ?? "",
+      )
+    )
+      throw new BackupEncryptionError(
+        "This library requires encrypted backup support and a valid unlock method.",
+      );
+    const opened = await vault?.read(folderId, data);
+    const manifest = DriveManifestSchema.parse(opened ? opened.value : data);
+    for (const entry of manifest.history) {
+      if (
+        !!entry.cipherHash !== this.encrypted ||
+        Object.values(entry.blobs ?? {}).some(
+          (b) => !!b.cipherHash !== this.encrypted,
+        )
+      )
+        throw new BackupEncryptionError(
+          "Mixed encryption modes are not supported.",
+        );
+    }
     if (manifest.appName !== appName)
       throw new Error("Manifest belongs to another application");
-    return {
+    const remote: Remote = {
       folderId,
       folderName,
       unavailable: {},
       canWrite: info
         ? info.canAdd && file.capabilities?.canModifyContent === true
         : file.capabilities?.canModifyContent !== false,
+
       manifestFileId: file.id,
       etag,
       manifestHash: hash,
       manifest,
     };
+    if (opened && vault) {
+      this.#envelopes.set(remote, opened.envelope);
+      remote.keySettings = {
+        folderId,
+        manifestHash: hash,
+        legacy: !opened.envelope.slots,
+        current: vault.method,
+        methods: opened.envelope.slots?.map((s) => s.method) ?? [vault.method],
+        canManage:
+          !!opened.envelope.slots && remote.canWrite && (!info || info.owned),
+      };
+    }
+    return remote;
   }
   async fetchManifest(): Promise<Remote> {
     return this.loadTarget(this.selectedFolderId);
@@ -393,19 +486,30 @@ export class DriveSyncEngine<T> {
   private async loadTarget(
     id?: string,
     grant: typeof this.grant | null = this.grant,
+    editingFolder?: string,
   ) {
+    const recovering = this.requireKey()?.method === "recovery";
     const client = grant?.client ?? this.primary;
     const base = await this.getBase();
     const prior =
       base && base.accountId === this.accountId ? base.personalId : undefined;
     const expected = this.personalId ?? prior;
-    const folderId =
-      id ??
-      (await this.primary.ensureAppFolder(
-        this.folderName,
-        undefined,
-        expected,
-      ));
+    // Recovery and key edits must never create a folder on an unrelated account.
+    let folderId = id;
+    if (!folderId && (recovering || editingFolder)) {
+      folderId = (await this.primary.findPersonalFolder(this.folderName))?.id;
+      if (!folderId || (expected && folderId !== expected))
+        throw new FolderUnavailableError(
+          "Choose the existing backup folder or check your Google account.",
+        );
+    }
+    folderId ??= await this.primary.ensureAppFolder(
+      this.folderName,
+      undefined,
+      expected,
+    );
+    if (editingFolder && editingFolder !== folderId)
+      throw new ConcurrentWriteError();
     const info = id ? await client.folderInfo(id) : undefined;
     const remote = await this.read(folderId, info, client);
     if (
@@ -417,6 +521,10 @@ export class DriveSyncEngine<T> {
       throw new FolderUnavailableError(
         "The backup manifest was deleted or access changed. Restore manifest.json from Drive Trash and refresh. Local data is unchanged.",
       );
+    if (recovering && !remote.manifestFileId)
+      throw new FolderUnavailableError(
+        "Recovery codes can only open an existing backup.",
+      );
     if (!id && remote.manifestFileId) this.personalId = folderId;
     remote.unavailable = await client.unavailableVersions(
       folderId,
@@ -424,6 +532,7 @@ export class DriveSyncEngine<T> {
     );
     if (grant?.access === "read") {
       remote.canWrite = false;
+      if (remote.keySettings) remote.keySettings.canManage = false;
       remote.writeError =
         "Read-only Google connection. To upload, reconnect with full Drive access and make sure you have Editor access to this folder.";
       if (info && !info.owned && !info.canAdd)
@@ -521,6 +630,77 @@ export class DriveSyncEngine<T> {
       );
     return current.etag;
   }
+  /** Use the settings returned by the most recent fetchManifest. */
+  setUnlockMethod(expected: KeySettings, key: BackupKey) {
+    return this.editKeys(expected, { set: key });
+  }
+  removeUnlockMethod(expected: KeySettings, method: UnlockMethod) {
+    return this.editKeys(expected, { remove: method });
+  }
+  private editKeys(
+    expected: KeySettings,
+    change: { set: BackupKey } | { remove: UnlockMethod },
+  ) {
+    const { folderId, manifestHash } = expected;
+    return this.exclusive(async () => {
+      const vault = this.requireKey();
+      if (!vault) throw new BackupEncryptionError("Encryption is required.");
+      this.statusTo("checking");
+      const current = await this.loadTarget(
+        this.selectedFolderId,
+        this.grant,
+        folderId,
+      );
+      if (
+        !current.manifestFileId ||
+        folderId !== current.folderId ||
+        manifestHash !== current.manifestHash
+      )
+        throw new ConcurrentWriteError(
+          "Backup changed. Refresh the library before editing unlock methods.",
+        );
+      const envelope = this.#envelopes.get(current);
+      if (!envelope?.slots)
+        throw new BackupEncryptionError(
+          "This library uses a single legacy key. Create a new encrypted library to add recovery.",
+        );
+      if (!current.keySettings?.canManage)
+        throw new WriteAccessError(
+          "Only the folder owner with write access can manage unlock methods.",
+        );
+      const { vault: next, cipher } = await vault.change(
+        folderId,
+        envelope,
+        change,
+      );
+      const content = await cipher.manifest(current.manifest);
+      const bytes = new TextEncoder().encode(content);
+      if (bytes.length > MAX_MANIFEST) throw Error("Manifest too large");
+      const digest = await sha256Hex(bytes);
+      const etag = await this.check(current);
+      if (vault !== this.requireKey()) throw new BackupEncryptionError();
+      this.statusTo("uploading");
+      const saved = await this.drive.uploadFile({
+        folderId,
+        fileName: "manifest.json",
+        mimeType: "application/json",
+        content,
+        existingFileId: current.manifestFileId,
+        etag,
+      });
+      const result = await this.read(folderId, undefined, this.drive, next);
+      if (
+        result.manifestHash !== digest ||
+        result.manifestFileId !== saved.id ||
+        saved.id !== current.manifestFileId ||
+        !result.keySettings
+      )
+        throw new ConcurrentWriteError();
+      if (vault !== this.requireKey()) throw new BackupEncryptionError();
+      this.#vault = next;
+      return result.keySettings;
+    });
+  }
   private async pack(validate = true) {
     const payload = await this.config.adapter.exportState();
     const data = validate
@@ -571,12 +751,16 @@ export class DriveSyncEngine<T> {
         new Set(Object.values(entry.blobs ?? {}).map((b) => b.fileId)),
       );
     }
-    const bytes = await this.drive.downloadBinary(
+    const stored = await this.drive.downloadBinary(
       entry.fileId,
       entry.sizeBytes,
     );
-    if (bytes.length !== entry.sizeBytes)
+    if (stored.length !== entry.sizeBytes)
       throw new Error("Snapshot length mismatch");
+    const cipher = await this.cipherFor(remote);
+    const bytes = cipher
+      ? await cipher.restore(stored, entry.rev, entry.cipherHash!)
+      : stored;
     const snapshot = await run(
       {
         unpack: bytes,
@@ -594,6 +778,7 @@ export class DriveSyncEngine<T> {
         entry.blobs,
         local,
         this.config.useWorker,
+        cipher,
       );
     return { bytes, payload: { ...snapshot, data } };
   }
@@ -630,6 +815,7 @@ export class DriveSyncEngine<T> {
       throw new ConcurrentWriteError(
         "Local data changed during download. Retry the restore.",
       );
+    this.requireKey();
     await this.config.adapter.importState(payload);
     await this.remember(
       remote.folderId,
@@ -659,20 +845,32 @@ export class DriveSyncEngine<T> {
     const { manifest, folderId, manifestFileId } = remote;
     const rev = manifest.rev + 1,
       createdAt = new Date().toISOString();
-    const fileName =
-      "snapshot-" + createdAt.replace(/[:.]/g, "-") + "-rev" + rev + ".zip";
-    const blobs = await publishMedia(this.drive, folderId, local);
+    const cipher = await this.cipherFor(remote);
+    const bytes = cipher
+      ? await cipher.snapshot(local.bytes, rev)
+      : local.bytes;
+    const digest = cipher ? await sha256Hex(bytes) : local.checksum;
+    const fileName = cipher
+      ? "snapshot-" + crypto.randomUUID() + ".zip"
+      : "snapshot-" + createdAt.replace(/[:.]/g, "-") + "-rev" + rev + ".zip";
+    const blobs = await publishMedia(
+      this.drive,
+      folderId,
+      local,
+      cipher,
+      manifest.history,
+    );
     const v2 =
       manifest.protocolVersion === "2.0" || Object.keys(blobs).length > 0;
     const uploaded = await this.drive.uploadFile({
       folderId,
       fileName,
       mimeType: "application/zip",
-      content: local.bytes,
-      snapshotHash: local.checksum,
+      content: bytes,
+      snapshotHash: digest,
     });
     if (!manifestFileId) this.pendingArchives.add(uploaded.id);
-    if (uploaded.sha256Checksum && uploaded.sha256Checksum !== local.checksum)
+    if (uploaded.sha256Checksum && uploaded.sha256Checksum !== digest)
       throw new Error("Uploaded snapshot checksum mismatch");
     const head = {
       fileId: uploaded.id,
@@ -681,7 +879,8 @@ export class DriveSyncEngine<T> {
       createdAt,
       deviceId: this.id,
       checksum: local.checksum,
-      sizeBytes: local.bytes.length,
+      sizeBytes: bytes.length,
+      ...(cipher ? { cipherHash: digest } : {}),
       ...(v2 ? { blobs } : {}),
     };
     const history = [head, ...manifest.history];
@@ -695,14 +894,16 @@ export class DriveSyncEngine<T> {
       checksum: head.checksum,
       history: history.slice(0, this.limit),
     });
-    if (new TextEncoder().encode(JSON.stringify(next)).length > MAX_MANIFEST)
+    const content = cipher ? await cipher.manifest(next) : JSON.stringify(next);
+    if (new TextEncoder().encode(content).length > MAX_MANIFEST)
       throw new Error("Manifest too large");
     const etag = await this.check(remote);
+    this.requireKey();
     const saved = await this.drive.uploadFile({
       folderId,
       fileName: "manifest.json",
       mimeType: "application/json",
-      content: JSON.stringify(next),
+      content,
       existingFileId: manifestFileId ?? undefined,
       etag,
     });

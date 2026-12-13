@@ -4,12 +4,16 @@ Save a local-first browser app to the user's Google Drive. A ZIP stores the appl
 
 **[AI integration skill](SKILL.md)** · [HTML](examples/index.html) · [React](examples/react.tsx) · [IndexedDB + OPFS](examples/indexeddb.ts) · [Recipes](README2.md) · [Deploy](DEPLOYMENT.md) · [Wire format](PROTOCOL.md) · [MIT license](LICENSE)
 
+## Encrypted backups · local preview
+
+[Try the encrypted demo](http://localhost:5173/encrypted) after starting the local server. [Encryption setup, key choices and recovery](ENCRYPTION.md) cover passphrases, PRF-capable passkeys, offline recovery codes and host-managed AES keys. Owners can replace an unlock method without rewriting snapshots or attachments. The downloadable 0.8.0 SDK includes the feature. The public 0.6.0 CDN snippets below support plaintext backups only. Keep existing data in place and test a separate library with disposable data.
+
 ## Give the integration to a coding agent
 
 Use the **complete skill folder** for a new project. It includes the SDK tarball, pinned browser builds, examples, setup guides, deployment checker, Node broker and Supabase function and migration. The browser bundle alone still works without an agent.
 
-1. If you already have `drive-sync-protocol-skill-0.6.0.zip`, skip the build. From a source checkout with Node 24+ run `npm ci` and `npm run skill:pack` to create it.
-2. Extract the ZIP into the assistant's skills directory. For Codex, for example, run `unzip -n drive-sync-protocol-skill-0.6.0.zip -d "${CODEX_HOME:-$HOME/.codex}/skills"` on a fresh install. Check that `drive-sync-protocol/SKILL.md` and the other files sit together. When upgrading, replace the complete previous folder after saving any customizations. Keep the folder outside the public site. For assistants without skill discovery, attach the extracted folder and point them to `SKILL.md`.
+1. If you already have `drive-sync-protocol-skill-0.8.0.zip`, skip the build. From a source checkout with Node 24+ run `npm ci` and `npm run skill:pack` to create it.
+2. Extract the ZIP into the assistant's skills directory. For Codex, for example, run `unzip -n drive-sync-protocol-skill-0.8.0.zip -d "${CODEX_HOME:-$HOME/.codex}/skills"` on a fresh install. Check that `drive-sync-protocol/SKILL.md` and the other files sit together. When upgrading, replace the complete previous folder after saving any customizations. Keep the folder outside the public site. For assistants without skill discovery, attach the extracted folder and point them to `SKILL.md`.
 3. Open the target app in a new session and adapt this prompt.
 
 > Use $drive-sync-protocol to add optional Google Drive sync to my app. Trace its save and restore paths, preserve offline editing and exclude private state. Use the existing UI framework. Add history, conflict handling and opt-in auto-sync. Test with disposable data and prepare deployment for my existing host. Tell me the exact Google settings and which checks used simulated responses.
@@ -175,7 +179,7 @@ This minimal example stops on conflicts. The [full standalone page](examples/ind
 
 ## TypeScript package
 
-The npm package is built locally. Run `npm pack` in the checkout or use the packaged tarball. Copy it to the app’s `vendor/` directory and run `npm install ./vendor/drive-sync-protocol-0.6.0.tgz`. Include that file in the CI build context. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
+The npm package is built locally. Run `npm pack` in the checkout or use the packaged tarball. Copy it to the app’s `vendor/` directory and run `npm install ./vendor/drive-sync-protocol-0.8.0.tgz`. Include that file in the CI build context. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
 
 ```ts
 import { createDriveSync, createIndexedDBOpfsAdapter } from 'drive-sync-protocol'
@@ -254,7 +258,7 @@ Use `folderName` for a custom dedicated folder or `folderId` for one already acc
 
 ### Limits and verification
 
-- Snapshots and media are unencrypted. Drive sharing settings apply. SHA-256 verifies integrity. Conflicting edits require a decision.
+- By default snapshots and media are unencrypted. The [optional preview](ENCRYPTION.md) protects Drive contents while leaving local app data unchanged. Drive sharing settings apply. SHA-256 verifies integrity. Conflicting edits require a decision.
 - The in-memory ZIP limit is 256 MiB compressed and uncompressed, up to 10,000 entries. External media is limited to 9,998 paths, 256 MiB per file, 1 GiB in aggregate, and a 16 MiB manifest. Standalone ZIP downloads still have the 256 MiB ZIP limit. Memory use can exceed archive size. Large uploads use a Drive resumable session with one PUT. Interrupted sessions require a retry.
 - The engine rechecks the manifest, uses a strong ETag when available and verifies the result. Cross-device writes are not atomic. Concurrent or interrupted writes can leave unreferenced archives. Review history on `ConcurrentWriteError`. Cleanup only trashes verified evicted files.
 - Run `npm test` for mocked Google API flows, data integrity and adapter tests. With the demo server running, open [browser tests](http://localhost:5173/test), [component tests](http://localhost:5173/components) or [the CDN tests](http://localhost:5173/test-cdn) for real IndexedDB, OPFS, localStorage and worker checks with simulated Drive responses.
@@ -262,4 +266,4 @@ Use `folderName` for a custom dedicated folder or `folderId` for one already acc
 
 ### Release
 
-`npm run build` emits ESM, declarations, the main and optional Supabase browser bundles, the main script’s SHA-384 integrity hash and a static Vercel directory under `cdn/`. Deploy only that directory to publish browser assets. Keep old version directories available on future deployments. Bump the version for any byte change, preserve prior pinned bundles and update the example and integrity values together. Public npm publication is separate.
+`npm run build` emits ESM, declarations, the main and optional Supabase browser bundles, the main script’s SHA-384 integrity hash and, only when the published version in `package.json` matches the build, a static Vercel directory under `cdn/`. Keep `driveSyncCDN` version and integrity hashes pinned to the public release during local previews. Deploy only that directory to publish browser assets. Keep old version directories available on future deployments. Bump the version for any byte change, preserve prior pinned bundles and update the example and integrity values together. Public npm publication is separate.

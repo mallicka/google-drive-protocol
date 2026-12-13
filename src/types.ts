@@ -3,9 +3,15 @@ import { canonical, safePath, MAX_SIZE } from "./archive.js";
 const id = z.string().check(z.regex(/^[a-zA-Z0-9_-]+$/));
 const digest = z.string().check(z.regex(/^[a-f0-9]{64}$/));
 const name = z.string().check(z.minLength(1));
-export type BlobEntry = { hash: string; fileId: string; sizeBytes: number };
+export type BlobEntry = {
+  cipherHash?: string;
+  hash: string;
+  fileId: string;
+  sizeBytes: number;
+};
 export type BlobIndex = Record<string, BlobEntry>;
 const blob = z.object({
+  cipherHash: z.optional(digest),
   hash: digest,
   fileId: id,
   sizeBytes: z.int().check(z.nonnegative(), z.maximum(MAX_SIZE)),
@@ -26,6 +32,7 @@ const index = z
   )
   .check(z.refine((map) => Object.keys(map).length <= 9998));
 const entry = z.object({
+  cipherHash: z.optional(digest),
   fileId: id,
   fileName: name,
   rev: z.int().check(z.positive()),
@@ -36,6 +43,7 @@ const entry = z.object({
   blobs: z.optional(index),
 });
 export interface SnapshotHistoryEntry {
+  cipherHash?: string;
   fileId: string;
   fileName: string;
   rev: number;
@@ -133,6 +141,10 @@ export interface ConflictContext {
   downloadBoth(): Promise<{ local: Blob; remote: Blob }>;
 }
 export interface DriveSyncConfig<T> {
+  /** Require a local unlock before Drive access. */
+  encryption?: "required";
+  /** AES-256-GCM CryptoKey or the result of passphraseKey, passkeyKey or recoveryKey. */
+  encryptionKey?: import("./encryption.js").BackupKey;
   /** Optional, server-backed Drive authorization. */
   session?: import("./backend.js").DriveSession;
   appName: string;

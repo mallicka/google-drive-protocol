@@ -11,6 +11,8 @@ const [pack] = JSON.parse(
 const names = new Set(pack.files.map((file) => file.path));
 const required = [
   "SKILL.md",
+  "ENCRYPTION.md",
+  "examples/encrypted.html",
   "README.md",
   "README2.md",
   "DEPLOYMENT.md",
@@ -64,3 +66,22 @@ console.log(
   names.size,
   "package files.",
 );
+
+// Keep the standalone preview separate from the deployable site and npm inputs.
+const browser = {};
+for (const path of [
+  "dist/drive-sync.min.js",
+  "dist/drive-sync-supabase.min.js",
+  "examples/encrypted.html",
+  "ENCRYPTION.md",
+  "PROTOCOL.md",
+  "LICENSE",
+  "THIRD_PARTY_LICENSES.txt",
+])
+  browser[path] = files[pack.name + "/" + path];
+const browserZip = pack.name + "-browser-" + pack.version + ".zip";
+writeFileSync(
+  browserZip,
+  zipSync(browser, { level: 6, mtime: new Date(2000, 0, 1) }),
+);
+console.log(browserZip);

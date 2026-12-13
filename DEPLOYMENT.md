@@ -2,6 +2,8 @@
 
 Use one stable app origin per environment. A normal static deployment is enough for browser sign-in. Persistent sign-in adds a server component. All three modes send the user's snapshots directly to Google Drive.
 
+**Encryption preview** — use the [local 0.8.0 package](ENCRYPTION.md) for encrypted backups. The 0.6.0 CDN does not support them. Test key recovery on the final relying-party origin before depending on passkeys. Broker secrets protect OAuth grants only. Back up sample data, activate a recovery code offline and recover in a fresh profile. Test a passphrase change and verify the same snapshot and attachment IDs. Keep a compatible client available for each wire format in use.
+
 ## Choose the deployment
 
 | Mode | Public app needs | Server needs | Recommended when |
@@ -30,7 +32,7 @@ node "$SKILL_DIR/scripts/drive-check.mjs" --origin https://notes.example.com --m
 node "$SKILL_DIR/scripts/drive-check.mjs" --origin https://notes.example.com --mode supabase --callback-path /drive-callback.html --public-dir dist
 ```
 
-Choose the command matching the deployment. The checker prints the values for Google, flags malformed origins, known credential patterns and private file types, and compares standard Drive Sync CDN script tags to the matching packaged bundles. It exits nonzero on findings without printing matched values. It cannot prove the absence of secrets, validate arbitrary bundled JavaScript or inspect live OAuth settings. Review the final public output yourself.
+Choose the command matching the deployment. The checker prints the values for Google, flags malformed origins, known credential patterns and private file types, and compares standard Drive Sync CDN script tags to the pinned published hashes. It exits nonzero on findings without printing matched values. It cannot prove the absence of secrets, validate arbitrary bundled JavaScript or inspect live OAuth settings. Review the final public output yourself.
 
 ## Static HTML and Vite
 

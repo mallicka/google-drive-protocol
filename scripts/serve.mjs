@@ -8,6 +8,8 @@ const files = {
   "/react": "examples/react.html",
   "/components": "tests/components.html",
   "/test": "tests/browser.html",
+  "/encrypted": "examples/encrypted.html",
+  "/test-encrypted": "tests/browser.html",
   "/cdn": "examples/index.html",
   "/test-cdn": "tests/browser.html",
 };

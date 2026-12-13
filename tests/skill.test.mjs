@@ -14,6 +14,7 @@ import { build } from "esbuild";
 
 const docs = [
   "SKILL.md",
+  "ENCRYPTION.md",
   "DEPLOYMENT.md",
   "README.md",
   "README2.md",
@@ -31,7 +32,7 @@ function scratch(t) {
   return dir;
 }
 
-test("portable references resolve and all example CDN tags match the built SDK", (t) => {
+test("portable references resolve and all example CDN tags match the published SDK", (t) => {
   const dir = scratch(t);
   const pkg = JSON.parse(read("package.json"));
   const included = ["README.md", "LICENSE", ...pkg.files];
@@ -63,7 +64,12 @@ test("portable references resolve and all example CDN tags match the built SDK",
         assert.ok(headings.includes(anchor), path + " → " + target);
       }
     }
-    writeFileSync(join(dir, path + ".html"), doc);
+    // Snippets are independent pages. Never combine a self-hosted encryption
+    // example with the published plaintext SDK in a different snippet.
+    for (const [i, match] of [
+      ...doc.matchAll(/```html\s+([\s\S]*?)```/g),
+    ].entries())
+      writeFileSync(join(dir, path + i + ".html"), match[1]);
   }
   writeFileSync(join(dir, "sample.html"), read("examples/index.html"));
   const result = check(
@@ -73,6 +79,15 @@ test("portable references resolve and all example CDN tags match the built SDK",
     dir,
   );
   assert.equal(result.status, 0, result.stderr);
+  writeFileSync(
+    join(dir, "sample.html"),
+    read("examples/index.html") +
+      "<drive-sync-encrypted></drive-sync-encrypted>",
+  );
+  assert.equal(
+    check("--origin", "https://notes.example.com", "--public-dir", dir).status,
+    1,
+  );
   writeFileSync(
     join(dir, "sample.html"),
     read("examples/index.html").replace("sha384-", "bad-"),
@@ -118,6 +133,12 @@ test("deployment helper distinguishes auth modes and flags unsafe public assets 
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes("app.js"));
   assert.ok(!(result.stdout + result.stderr).includes(secret));
+  const code = "DSR1" + "-ABCDEF12".repeat(9);
+  writeFileSync(join(dir, "app.js"), JSON.stringify(code));
+  const leak = run("--public-dir", dir);
+  assert.equal(leak.status, 1);
+  assert.match(leak.stderr, /recovery code/);
+  assert.ok(!(leak.stdout + leak.stderr).includes(code));
 });
 
 test("media example rejects inconsistent imports before touching app storage", async () => {

@@ -1,4 +1,14 @@
 export * from "./types.js";
+export {
+  generateRecoveryCode,
+  recoveryKey,
+  type BackupKey,
+  type UnlockMethod,
+  type KeySettings,
+  passphraseKey,
+  passkeyKey,
+  BackupEncryptionError,
+} from "./encryption.js";
 export * from "./auth.js";
 export { createBrokerAuth, type DriveSession } from "./backend.js";
 export * from "./drive-client.js";

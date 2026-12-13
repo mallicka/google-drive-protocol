@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
+import { createDecipheriv, pbkdf2Sync } from "node:crypto";
+import { unzipSync } from "fflate";
 import {
+  BackupEncryptionError,
+  generateRecoveryCode,
+  recoveryKey,
+  passphraseKey,
+  passkeyKey,
   createDriveSync,
   createJsonAdapter,
   SyncConflictError,
@@ -21,6 +28,10 @@ function setup(t) {
   const files = new Map();
   let count = 0;
   const drive = { files };
+  const nextId = () => {
+    while (files.has("id" + (count + 1))) count++;
+    return "id" + ++count;
+  };
   const json = Response.json.bind(Response);
   t.mock.method(
     globalThis,
@@ -58,7 +69,7 @@ function setup(t) {
         });
       }
       if (method === "POST" && !url.search) {
-        const item = { ...JSON.parse(body), id: "id" + ++count };
+        const item = { ...JSON.parse(body), id: nextId() };
         files.set(item.id, item);
         return json(item);
       }
@@ -89,7 +100,7 @@ function setup(t) {
           ...meta,
           capabilities: { canDownload: true, canModifyContent: true },
           content,
-          id: file?.id ?? "id" + ++count,
+          id: file?.id ?? nextId(),
           version: String(Number(file?.version ?? 0) + 1),
           size: String(content.length),
           sha256Checksum: await sha256Hex(content),
@@ -818,4 +829,455 @@ test("personal recovery rechecks deletion and never replaces a linked destinatio
   assert.notEqual(old.id, d.head.parents[0]);
   assert.equal(old.trashed, true);
   assert.equal((await a.engine.sync()).rev, 1);
+});
+
+const aes = () =>
+  crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+test("encrypted Drive history keeps records, attachment names, raw hashes and media private", async (t) => {
+  const d = setup(t);
+  const secret = "a confidential record";
+  const media = Buffer.from("sample confidential media");
+  const filename = "hidden/test.bin";
+  const key = await passphraseKey("a disposable test passphrase");
+  let payload = { data: { text: secret }, files: { [filename]: media } };
+  const adapter = {
+    async exportState() {
+      return payload;
+    },
+    async importState(v) {
+      payload = v;
+    },
+  };
+  const a = device({ adapter, encryptionKey: key, maxBackups: 2 }).engine;
+  const first = await a.push();
+  assert.equal((await a.sync()).rev, 1);
+  const original = first.history[0];
+  const blob = original.blobs[filename];
+  const stored = d.files.get(blob.fileId);
+  assert.notEqual(stored.name, blob.hash);
+  assert.equal(stored.name, await sha256Hex(stored.content));
+  const envelope = JSON.parse(d.head.content);
+
+  assert.equal(envelope.protocolVersion, "4.0");
+  // Independent wire reader, with no SDK or Web Crypto decryption calls.
+  const slot = envelope.slots[0];
+  const derived = pbkdf2Sync(
+    "a disposable test passphrase",
+    Buffer.from(slot.salt, "base64"),
+    600000,
+    32,
+    "sha256",
+  );
+  const common = [
+    "Drive Sync Protocol / encrypted backups / v4",
+    "Notes",
+    d.head.parents[0],
+    envelope.salt,
+  ];
+  const decrypt = (key, aad, sealed) => {
+    const aes = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
+    aes.setAuthTag(sealed.subarray(-16));
+    aes.setAAD(Buffer.from(JSON.stringify(aad)));
+    return Buffer.concat([aes.update(sealed.subarray(12, -16)), aes.final()]);
+  };
+  const master = decrypt(
+    derived,
+    [...common, "wrap", slot.method, slot.salt],
+    Buffer.from(slot.wrapped, "base64"),
+  );
+  const open = (kind, sealed) =>
+    decrypt(
+      master,
+      kind === "manifest"
+        ? [...common, kind, envelope.slots]
+        : [...common, kind],
+      sealed,
+    );
+  const inner = JSON.parse(
+    open("manifest", Buffer.from(envelope.sealed, "base64")),
+  );
+  const outerZip = unzipSync(d.files.get(inner.latestSnapshotId).content);
+  assert.deepEqual(Object.keys(outerZip), ["sealed.bin"]);
+  const archive = unzipSync(open("snapshot:1", outerZip["sealed.bin"]));
+  assert.equal(JSON.parse(Buffer.from(archive["data.json"])).text, secret);
+  const pointer = inner.blobs[filename];
+  assert.deepEqual(
+    open("media:" + pointer.hash, d.files.get(pointer.fileId).content),
+    media,
+  );
+  for (const f of d.files.values()) {
+    for (const text of [
+      secret,
+      filename,
+      media.toString(),
+      original.checksum,
+      blob.hash,
+      "test passphrase",
+    ]) {
+      assert.ok(!f.content?.includes(text));
+      assert.ok(!JSON.stringify(f.appProperties ?? {}).includes(text));
+    }
+  }
+  const originalBytes = Buffer.from(stored.content);
+  const snapshotBytes = Buffer.from(d.files.get(original.fileId).content);
+  const code = await generateRecoveryCode();
+  await a.setUnlockMethod(
+    (await a.fetchManifest()).keySettings,
+    await recoveryKey(code),
+  );
+  assert.deepEqual(stored.content, originalBytes);
+  assert.deepEqual(d.files.get(original.fileId).content, snapshotBytes);
+  const recovered = device({
+    adapter,
+    encryptionKey: await recoveryKey(code),
+  }).engine;
+  await recovered.pull();
+  assert.deepEqual(Buffer.from(payload.files[filename]), media);
+  payload.data.text = "second";
+  const second = await a.push();
+  assert.equal(second.blobs[filename].fileId, blob.fileId);
+  const b = device({
+    adapter,
+    encryptionKey: await passphraseKey("a disposable test passphrase"),
+  }).engine;
+  payload = { data: { text: "empty" }, files: {} };
+  await b.pull(original.fileId);
+  assert.equal(payload.data.text, secret);
+  assert.deepEqual(Buffer.from(payload.files[filename]), media);
+  const plain = unpackSnapshot(
+    new Uint8Array(await (await b.downloadSnapshot()).arrayBuffer()),
+  );
+  assert.equal(plain.data.text, "second");
+  assert.equal(Buffer.from(plain.files[filename]).toString(), media.toString());
+  payload = { data: { text: "third" }, files: {} };
+  await a.push();
+  assert.equal(d.files.get(original.fileId).trashed, true);
+  assert.ok(!stored.trashed);
+  payload.data.text = "fourth";
+  await a.push();
+  assert.equal(stored.trashed, true);
+});
+test("wrong key and wrong mode block reads, force-overwrite and plaintext downgrade", async (t) => {
+  const d = setup(t);
+  const a = device({
+    encryptionKey: await passphraseKey("a secure test phrase"),
+  });
+  await a.engine.push();
+  const before = Buffer.from(d.head.content);
+  const bad = device({
+    encryptionKey: await passphraseKey("different secure test phrase"),
+  });
+  bad.state.text = "preserve";
+  await assert.rejects(bad.engine.pull(), BackupEncryptionError);
+  await assert.rejects(bad.engine.push(true), BackupEncryptionError);
+  await assert.rejects(
+    device({ folderId: d.head.parents[0] }).engine.push(true),
+    BackupEncryptionError,
+  );
+  assert.equal(bad.state.text, "preserve");
+  assert.equal(d.files.size, 3);
+  assert.deepEqual(d.head.content, before);
+  const body = JSON.parse(before);
+  body.sealed = body.sealed.replace(/^./, (c) => (c === "A" ? "B" : "A"));
+  d.head.content = Buffer.from(JSON.stringify(body));
+  await assert.rejects(a.engine.fetchManifest(), BackupEncryptionError);
+});
+test("encrypted mode rejects a plaintext library, missing keys and weak inputs", async (t) => {
+  const d = setup(t);
+  await device().engine.push();
+  await assert.rejects(
+    device({
+      encryptionKey: await aes(),
+      folderId: d.head.parents[0],
+    }).engine.push(true),
+    BackupEncryptionError,
+  );
+  assert.throws(
+    () => device({ encryptionKey: undefined }),
+    BackupEncryptionError,
+  );
+  await assert.rejects(passphraseKey("short"), BackupEncryptionError);
+  const locked = device({ encryption: "required" }).engine;
+  await assert.rejects(locked.push(), BackupEncryptionError);
+  await assert.rejects(locked.fetchManifest(), BackupEncryptionError);
+  assert.equal(d.files.size, 3);
+});
+test("AES-GCM protects historical restores, local changes, automatic sync and lock", async (t) => {
+  const d = setup(t);
+  const key = await aes();
+  const a = device({ encryptionKey: key }),
+    b = device({ encryption: "required" });
+  b.engine.unlock(key);
+  await b.engine.connect();
+  const m = await a.engine.push();
+  await b.engine.pull();
+  a.state.text = "new";
+  await a.engine.push();
+  assert.equal((await b.engine.syncScheduled(d.head.parents[0])).rev, 2);
+  assert.equal(b.state.text, "new");
+  const zip = d.files.get(m.latestSnapshotId);
+  zip.content[23] ^= 1;
+  await assert.rejects(
+    b.engine.pull(m.latestSnapshotId),
+    BackupEncryptionError,
+  );
+  assert.equal(b.state.text, "new");
+  b.engine.lock();
+  assert.equal(b.engine.canAutoSync, false);
+  await assert.rejects(b.engine.downloadSnapshot(), BackupEncryptionError);
+  b.engine.unlock(await aes());
+  await assert.rejects(b.engine.push(), BackupEncryptionError);
+});
+test("encrypted media substitution stops restore before import", async (t) => {
+  const d = setup(t),
+    key = await aes();
+  const { engine } = device({
+    encryptionKey: key,
+    adapter: {
+      async exportState() {
+        return {
+          data: { text: "protected" },
+          files: { a: new Uint8Array([6, 7]) },
+        };
+      },
+      async importState() {
+        assert.fail();
+      },
+    },
+  });
+  const m = await engine.push();
+  d.files.get(m.blobs.a.fileId).content[0] ^= 1;
+  const b = device({ encryptionKey: key });
+  await assert.rejects(b.engine.pull(), /media checksum/);
+  assert.equal(b.state.text, "first");
+});
+test("WebAuthn PRF unlocks across calls, requires UV and rejects unsupported results", async (t) => {
+  setup(t);
+  const properties = ["isSecureContext", "PublicKeyCredential", "navigator"];
+  for (const prop of properties) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, prop);
+    t.after(() =>
+      original
+        ? Object.defineProperty(globalThis, prop, original)
+        : Reflect.deleteProperty(globalThis, prop),
+    );
+  }
+  let flags = 5,
+    prf = true;
+  const credentials = {
+    async create({ publicKey }) {
+      assert.equal(
+        publicKey.authenticatorSelection.userVerification,
+        "required",
+      );
+      return {
+        rawId: new ArrayBuffer(16),
+        getClientExtensionResults: () => ({ prf: { enabled: true } }),
+      };
+    },
+    async get({ publicKey }) {
+      assert.equal(publicKey.userVerification, "required");
+      assert.ok(publicKey.extensions.prf.eval.first);
+      const data = new Uint8Array(37);
+      data[32] = flags;
+      return {
+        response: { authenticatorData: data.buffer },
+        getClientExtensionResults: () =>
+          prf
+            ? { prf: { results: { first: new Uint8Array(32).fill(8).buffer } } }
+            : {},
+      };
+    },
+  };
+  for (const [prop, value] of Object.entries({
+    isSecureContext: true,
+    PublicKeyCredential: class {},
+    navigator: { credentials },
+  }))
+    Object.defineProperty(globalThis, prop, { value, configurable: true });
+  const a = device({ encryptionKey: await passkeyKey({ create: true }) });
+  a.state.text = "passkey";
+  await a.engine.push();
+  let settings = (await a.engine.fetchManifest()).keySettings;
+  const phrase = await passphraseKey("alternate test phrase");
+  settings = await a.engine.setUnlockMethod(settings, phrase);
+  const alt = device({ encryptionKey: phrase });
+  await alt.engine.pull();
+  assert.equal(alt.state.text, "passkey");
+  const b = device({ encryptionKey: await passkeyKey() });
+  await b.engine.pull();
+  assert.equal(b.state.text, "passkey");
+  await b.engine.removeUnlockMethod(settings, "passphrase");
+  await assert.rejects(alt.engine.fetchManifest(), BackupEncryptionError);
+  flags = 1;
+  await assert.rejects(passkeyKey(), BackupEncryptionError);
+  flags = 5;
+  prf = false;
+  await assert.rejects(passkeyKey(), BackupEncryptionError);
+});
+test("encrypted snapshots randomize repeat writes and authenticate their folder", async (t) => {
+  const drive = setup(t);
+  const encryptionKey = await aes();
+  const a = device({ encryptionKey });
+  const first = await a.engine.push();
+  const second = await a.engine.push(true);
+  assert.equal(first.checksum, second.checksum);
+  assert.notEqual(first.history[0].cipherHash, second.history[0].cipherHash);
+  const folder = drive.head.parents[0];
+  drive.files.set("foreign", { ...drive.files.get(folder), id: "foreign" });
+  drive.files.set("copied", {
+    ...drive.head,
+    id: "copied",
+    parents: ["foreign"],
+  });
+  const copy = device({ encryptionKey, folderId: "foreign" });
+  await assert.rejects(copy.engine.fetchManifest(), BackupEncryptionError);
+  const original = device({ encryptionKey, folderId: folder });
+  await original.engine.pull(first.latestSnapshotId);
+  assert.equal(original.state.text, a.state.text);
+});
+
+test("offline recovery resets a forgotten passphrase without rewriting history", async (t) => {
+  const d = setup(t);
+  const old = await passphraseKey("original test passphrase");
+  const a = device({ encryptionKey: old });
+  const first = await a.engine.push();
+  a.state.text = "second";
+  const second = await a.engine.push();
+  const snapshots = second.history.map((h) => d.files.get(h.fileId));
+  const code = await generateRecoveryCode();
+  const normalized = code.toLowerCase().replaceAll("-", " ");
+  const corrupt = code.slice(0, -1) + (code.endsWith("0") ? "1" : "0");
+  await assert.rejects(recoveryKey(corrupt), /Invalid recovery/);
+  let settings = (await a.engine.fetchManifest()).keySettings;
+  settings = await a.engine.setUnlockMethod(settings, await recoveryKey(code));
+  assert.deepEqual(settings.methods, ["passphrase", "recovery"]);
+  assert.equal(settings.current, "passphrase");
+  assert.ok(!d.head.content.includes(code));
+  const rescue = device({ encryptionKey: await recoveryKey(normalized) });
+  await rescue.engine.pull(first.latestSnapshotId);
+  assert.equal(rescue.state.text, "first");
+  await assert.rejects(
+    rescue.engine.removeUnlockMethod(settings, "passphrase"),
+    /primary/,
+  );
+  await assert.rejects(
+    rescue.engine.removeUnlockMethod(settings, "recovery"),
+    /primary/,
+  );
+  const updated = await passphraseKey("my new test passphrase");
+  settings = await rescue.engine.setUnlockMethod(settings, updated);
+  await assert.rejects(a.engine.fetchManifest(), BackupEncryptionError);
+  const b = device({ encryptionKey: updated });
+  await b.engine.pull();
+  assert.equal(b.state.text, "second");
+  const newCode = await generateRecoveryCode();
+  settings = await b.engine.setUnlockMethod(
+    settings,
+    await recoveryKey(newCode),
+  );
+  await assert.rejects(rescue.engine.fetchManifest(), BackupEncryptionError);
+  const rescue2 = device({ encryptionKey: await recoveryKey(newCode) });
+  await rescue2.engine.pull();
+  settings = await b.engine.removeUnlockMethod(settings, "recovery");
+  await assert.rejects(rescue2.engine.fetchManifest(), BackupEncryptionError);
+  assert.deepEqual(settings.methods, ["passphrase"]);
+  const final = await passphraseKey("rotate active test phrase");
+  settings = await b.engine.setUnlockMethod(settings, final);
+  assert.equal((await b.engine.sync()).rev, 2);
+  await assert.rejects(
+    device({ encryptionKey: updated }).engine.fetchManifest(),
+    BackupEncryptionError,
+  );
+  for (const record of snapshots) assert.equal(d.files.get(record.id), record);
+  const c = device({ encryptionKey: final });
+  await c.engine.pull(first.latestSnapshotId);
+  assert.equal(c.state.text, "first");
+});
+test("key edits reject stale state, competing writes, editors and viewers", async (t) => {
+  const d = setup(t);
+  const encryptionKey = await passphraseKey("owner test credential");
+  const { engine } = device({ encryptionKey });
+  await engine.push();
+  const settings = (await engine.fetchManifest()).keySettings;
+  const recovery = await recoveryKey(await generateRecoveryCode());
+  d.race = true;
+  await assert.rejects(
+    engine.setUnlockMethod(settings, recovery),
+    ConcurrentWriteError,
+  );
+  d.race = false;
+  const latest = await engine.setUnlockMethod(settings, recovery);
+  const saved = d.head;
+  await assert.rejects(
+    engine.setUnlockMethod(settings, recovery),
+    ConcurrentWriteError,
+  );
+  const folder = d.files.get(settings.folderId);
+  folder.ownedByMe = false;
+  for (const canAddChildren of [true, false]) {
+    folder.capabilities = { canAddChildren };
+    const other = device({ encryptionKey, folderId: settings.folderId }).engine;
+    assert.equal((await other.fetchManifest()).keySettings.canManage, false);
+    await assert.rejects(other.removeUnlockMethod(latest, "recovery"), /owner/);
+  }
+  assert.equal(saved, d.head);
+  const body = JSON.parse(saved.content);
+  body.slots.pop();
+  saved.content = Buffer.from(JSON.stringify(body));
+  await assert.rejects(
+    device({
+      encryptionKey,
+      folderId: settings.folderId,
+    }).engine.fetchManifest(),
+    BackupEncryptionError,
+  );
+});
+test("recovery cannot create a new library", async (t) => {
+  const d = setup(t);
+  const { engine } = device({
+    encryptionKey: await recoveryKey(await generateRecoveryCode()),
+  });
+  await assert.rejects(engine.push(), /existing backup/);
+  assert.equal(d.files.size, 0);
+  assert.ok(!d.head);
+});
+test("0.7.0 encrypted fixture opens without silent conversion", async (t) => {
+  const d = setup(t);
+  const { readFileSync } = await import("node:fs");
+  for (const record of JSON.parse(
+    readFileSync(new URL("fixtures/encrypted-v3.json", import.meta.url)),
+  )) {
+    if (record.content) record.content = Buffer.from(record.content, "base64");
+    d.files.set(record.id, record);
+    if (record.name === "manifest.json") d.head = record;
+  }
+  const a = device({
+    encryptionKey: await passphraseKey("legacy disposable test key"),
+  });
+  a.state.text = "";
+  await a.engine.pull();
+  assert.equal(a.state.text, "first");
+  const settings = (await a.engine.fetchManifest()).keySettings;
+  assert.equal(settings.legacy, true);
+  assert.equal(settings.canManage, false);
+  await assert.rejects(
+    a.engine.setUnlockMethod(
+      settings,
+      await recoveryKey(await generateRecoveryCode()),
+    ),
+    /legacy/,
+  );
+  assert.equal((await a.engine.push()).rev, 1);
+  a.state.text = "new legacy revision";
+  assert.equal((await a.engine.push()).rev, 2);
+  assert.equal(JSON.parse(d.head.content).protocolVersion, "3.0");
+  const b = device({
+    encryptionKey: await passphraseKey("legacy disposable test key"),
+  });
+  await b.engine.pull();
+  assert.equal(b.state.text, a.state.text);
 });

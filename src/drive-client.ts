@@ -219,6 +219,15 @@ export class DriveRestClient {
         " in parents",
     );
   }
+  findPersonalFolder(name: string) {
+    return this.unique(
+      "name = " +
+        quote(name) +
+        " and mimeType = " +
+        quote(FOLDER) +
+        " and 'me' in owners",
+    );
+  }
   ensureSubfolder(parent: string, name: string) {
     return this.ensureAppFolder(name, parent);
   }
@@ -229,15 +238,7 @@ export class DriveRestClient {
     requireNew = false,
   ): Promise<string> {
     const find = () =>
-      parent
-        ? this.findSubfolder(parent, name)
-        : this.unique(
-            "name = " +
-              quote(name) +
-              " and mimeType = " +
-              quote(FOLDER) +
-              " and 'me' in owners",
-          );
+      parent ? this.findSubfolder(parent, name) : this.findPersonalFolder(name);
     const existing = await find();
     if (existing && requireNew)
       throw new ConcurrentWriteError(
@@ -426,12 +427,13 @@ export class DriveRestClient {
       folderId,
       entry.fileId,
       entry.fileName,
-      entry.checksum,
+      entry.cipherHash ?? entry.checksum,
       false,
     );
   }
   async trashBlob(folderId: string, blob: BlobEntry) {
-    return this.trashOwned(folderId, blob.fileId, blob.hash, blob.hash, true);
+    const digest = blob.cipherHash ?? blob.hash;
+    return this.trashOwned(folderId, blob.fileId, digest, digest, true);
   }
   private async trashOwned(
     folderId: string,

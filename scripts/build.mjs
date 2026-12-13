@@ -7,7 +7,9 @@ import {
   readdirSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+const { version, driveSyncCDN } = JSON.parse(
+  readFileSync("package.json", "utf8"),
+);
 const options = {
   target: "es2022",
   platform: "browser",
@@ -83,41 +85,44 @@ writeFileSync(
   "THIRD_PARTY_LICENSES.txt",
   licenses.replace(/\r\n/g, "\n").trimEnd() + "\n",
 );
-const dir = "cdn/public/v" + version;
-mkdirSync(dir, { recursive: true });
-for (const file of ["LICENSE", "THIRD_PARTY_LICENSES.txt"])
-  copyFileSync(file, dir + "/" + file);
-copyFileSync("dist/drive-sync.min.js", dir + "/drive-sync.min.js");
-copyFileSync(
-  "dist/drive-sync-supabase.min.js",
-  dir + "/drive-sync-supabase.min.js",
-);
-writeFileSync("cdn/.vercelignore", ".env*\n.gitignore\n");
-writeFileSync(
-  "cdn/vercel.json",
-  JSON.stringify(
-    {
-      outputDirectory: "public",
-      installCommand: "",
-      buildCommand: "",
-      headers: [
-        {
-          source: "/v:version/(.*)",
-          headers: [
-            { key: "Access-Control-Allow-Origin", value: "*" },
-            {
-              key: "Cache-Control",
-              value: "public, max-age=31536000, immutable",
-            },
-            { key: "X-Content-Type-Options", value: "nosniff" },
-          ],
-        },
-      ],
-    },
-    null,
-    2,
-  ),
-);
+// Local previews must not be included in a later deployment by accident.
+if (driveSyncCDN.version === version) {
+  const dir = "cdn/public/v" + version;
+  mkdirSync(dir, { recursive: true });
+  for (const file of ["LICENSE", "THIRD_PARTY_LICENSES.txt"])
+    copyFileSync(file, dir + "/" + file);
+  copyFileSync("dist/drive-sync.min.js", dir + "/drive-sync.min.js");
+  copyFileSync(
+    "dist/drive-sync-supabase.min.js",
+    dir + "/drive-sync-supabase.min.js",
+  );
+  writeFileSync("cdn/.vercelignore", ".env*\n.gitignore\n");
+  writeFileSync(
+    "cdn/vercel.json",
+    JSON.stringify(
+      {
+        outputDirectory: "public",
+        installCommand: "",
+        buildCommand: "",
+        headers: [
+          {
+            source: "/v:version/(.*)",
+            headers: [
+              { key: "Access-Control-Allow-Origin", value: "*" },
+              {
+                key: "Cache-Control",
+                value: "public, max-age=31536000, immutable",
+              },
+              { key: "X-Content-Type-Options", value: "nosniff" },
+            ],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+}
 const code = readFileSync("dist/drive-sync.min.js");
 console.log(
   code.length,
