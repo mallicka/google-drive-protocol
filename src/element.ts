@@ -1,4 +1,8 @@
-import { DriveSyncEngine, createDriveSync } from "./engine.js";
+import {
+  DriveSyncEngine,
+  createDriveSync,
+  SyncConflictError,
+} from "./engine.js";
 import {
   createJsonStorageAdapter,
   createLocalStorageAdapter,
@@ -44,9 +48,198 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
   private storageKey = "";
   private settings = false;
   private originalId = "";
+  private destination?: {
+    folderId: string;
+    folderName: string;
+    canWrite: boolean;
+  };
+  private timer?: number;
+  private due = 0;
+  private paused = "";
+  private auto: HTMLInputElement;
+  private interval: HTMLInputElement;
+  private folderInput: HTMLInputElement;
+  private picker?: AbortController;
+  private get targetKey() {
+    return (
+      "__drive_sync__:target:" +
+      JSON.stringify([this.engine.clientId, this.engine.appName])
+    );
+  }
+  private get scheduleKey() {
+    return this.targetKey + ":" + this.destination?.folderId;
+  }
+  private saved(key: string) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+  private save(key: string, value: string) {
+    try {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    } catch {
+      this.message("Settings are available for this session only.");
+    }
+  }
+  private forgetTarget() {
+    window.clearTimeout(this.timer);
+    this.destination = undefined;
+    this.manifest = undefined;
+    this.get("destination").hidden = true;
+    this.paused = "";
+  }
+  private storageChanged = (event: StorageEvent) => {
+    if (!this.destination || !this.auto.checked) return;
+    if (event.key === this.targetKey || event.key === null) {
+      this.paused =
+        "Paused. The folder changed in another tab. Check the destination before syncing.";
+      this.schedule();
+    } else if (event.key === this.scheduleKey) {
+      // Another tab may have disabled sync or just completed the same check.
+      this.readSchedule();
+      this.schedule();
+    }
+  };
+  private async chooseFolder(id?: string, access?: "read" | "write") {
+    let remote;
+    try {
+      remote =
+        access && id
+          ? await this.engine.authorizeFolder(id, access)
+          : await this.engine.selectFolder(id);
+    } catch (error) {
+      if (id) {
+        this.get("destination").hidden = false;
+        this.folderInput.value = id;
+        if (this.engine.allowSharedDriveAccess)
+          (this.get("expanded") as HTMLDetailsElement).open = true;
+      }
+      throw error;
+    }
+    (this.get("expanded") as HTMLDetailsElement).open = false;
+    this.save(this.targetKey, this.engine.selectedFolderId ?? "");
+    this.forgetTarget();
+    this.loaded(remote);
+    this.message("Folder selected. Local data is unchanged.");
+  }
+  private loaded(
+    remote: Awaited<ReturnType<DriveSyncEngine<any>["fetchManifest"]>>,
+  ) {
+    const changed = this.destination?.folderId !== remote.folderId;
+    this.destination = remote;
+    this.manifest = remote.manifest;
+    if (changed) {
+      this.readSchedule();
+      this.paused = "";
+    }
+    this.schedule();
+  }
+  private readSchedule() {
+    const [minutes, due] = (this.saved(this.scheduleKey) ?? "")
+      .split(",")
+      .map(Number);
+    this.auto.checked =
+      Number.isInteger(minutes) && minutes >= 5 && minutes <= 300;
+    this.interval.value = this.auto.checked ? String(minutes) : "15";
+    this.due =
+      Number.isSafeInteger(due) && due > 0
+        ? Math.min(due, Date.now() + minutes * 60000)
+        : Date.now() + minutes * 60000;
+  }
+  private resetSchedule() {
+    if (!this.destination) return;
+    if (!this.interval.validity.valid) {
+      this.interval.value = "15";
+      this.auto.checked = false;
+    }
+    this.paused = "";
+    this.due = Date.now() + Number(this.interval.value) * 60000;
+    this.save(
+      this.scheduleKey,
+      this.auto.checked ? this.interval.value + "," + this.due : "",
+    );
+    this.schedule();
+  }
+  private schedule(retry = false) {
+    window.clearTimeout(this.timer);
+    if (
+      !this.isConnected ||
+      !this.destination ||
+      !this.engine.isAuthenticated()
+    )
+      return;
+    const note = this.get("autoNote");
+    note.textContent = !this.auto.checked
+      ? "5–300 minutes. Only changes create a new version."
+      : this.paused ||
+        (retry
+          ? "Waiting for an active tab, connection and idle app."
+          : "Next check " +
+            new Date(this.due).toLocaleTimeString([], {
+              hour: "numeric",
+              minute: "2-digit",
+            }) +
+            " · Keep this tab open and connected.");
+    if (!this.auto.checked || this.paused) return;
+    this.timer = window.setTimeout(
+      this.tick,
+      retry ? 30000 : Math.max(0, this.due - Date.now()),
+    );
+  }
+  private tick = async () => {
+    if (
+      !this.isConnected ||
+      !this.destination ||
+      !this.auto.checked ||
+      this.paused
+    )
+      return;
+    if (!this.engine.isAuthenticated()) {
+      this.forgetTarget();
+      this.render();
+      this.error(new AuthRequiredError());
+      return;
+    }
+    if (
+      this.pending ||
+      (this.dialog.open &&
+        (this.settings || !this.get("destination").hidden)) ||
+      document.hidden ||
+      !navigator.onLine ||
+      !this.engine.canAutoSync
+    ) {
+      this.schedule(true);
+      return;
+    }
+    const engine = this.engine;
+    const target = this.destination.folderId;
+    await this.task(async () => {
+      try {
+        const manifest = await engine.syncScheduled(target);
+        if (engine !== this.current || target !== this.destination?.folderId)
+          return;
+        this.manifest = manifest;
+        this.resetSchedule();
+        this.emit("sync-complete", { action: "auto", manifest });
+      } catch (e) {
+        this.paused =
+          e instanceof SyncConflictError
+            ? "Paused. Choose Sync now to review conflicting changes."
+            : "Paused. Check Drive access and sync manually to resume.";
+        this.schedule();
+        throw e;
+      }
+    });
+  };
   constructor() {
     super();
     this.root.innerHTML = markup;
+    this.auto = this.get("auto") as HTMLInputElement;
+    this.interval = this.get("interval") as HTMLInputElement;
+    this.folderInput = this.get("folderId") as HTMLInputElement;
     this.dialog = this.get("dialog") as HTMLDialogElement;
     this.client = this.get("client") as HTMLInputElement;
     this.get("open").onclick = () => this.showModal();
@@ -60,7 +253,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       const id = this.client.value.trim();
       try {
         this.engine.setClientId(id);
-        this.manifest = undefined;
+        this.forgetTarget();
         this.settings = false;
         try {
           localStorage.setItem(this.storageKey, id);
@@ -90,8 +283,56 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
         await this.engine.connect();
         await this.refresh();
       });
+    this.get("change").onclick = () => {
+      const form = this.get("destination");
+      form.hidden = !form.hidden;
+      this.get("change").textContent = form.hidden ? "Change folder" : "Cancel";
+      if (!form.hidden) {
+        this.folderInput.value = this.engine.selectedFolderId ?? "";
+        this.folderInput.focus();
+      }
+    };
+    this.get("destination").onsubmit = (e) => {
+      e.preventDefault();
+      void this.task(() => this.chooseFolder(this.folderInput.value));
+    };
+    this.get("personal").onclick = () => this.task(() => this.chooseFolder());
+    this.get("pick").onclick = () =>
+      this.task(async () => {
+        const controller = new AbortController();
+        this.picker = controller;
+        // Native modal dialogs make Google's iframe outside the shadow root inert.
+        this.dialog.close();
+        let id;
+        try {
+          id = await this.engine.pickFolder(controller.signal);
+        } finally {
+          this.picker = undefined;
+          if (!controller.signal.aborted && this.isConnected)
+            this.dialog.showModal();
+        }
+        if (id && !controller.signal.aborted) {
+          this.folderInput.value = id;
+          await this.chooseFolder(id);
+        }
+      });
+    for (const access of ["read", "write"] as const) {
+      this.get(access + "Grant").onclick = () => {
+        if (this.folderInput.reportValidity())
+          void this.task(() =>
+            this.chooseFolder(this.folderInput.value, access),
+          );
+      };
+    }
+    this.auto.onchange = this.interval.onchange = () => {
+      if (!this.interval.reportValidity()) {
+        this.interval.value = "15";
+        this.auto.checked = false;
+      }
+      this.resetSchedule();
+    };
     this.get("disconnect").onclick = () => {
-      this.manifest = undefined;
+      this.forgetTarget();
       this.engine.disconnect();
       this.message("Disconnected. Your local data is unchanged.");
       this.render();
@@ -115,6 +356,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
             this.message("Both versions were kept.");
             return;
           }
+          this.resetSchedule();
           this.message(
             old === this.manifest.rev
               ? "Drive is at version " + old + "."
@@ -135,7 +377,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     this.get("message").classList.toggle("error", error);
   }
   private error(error: unknown) {
-    if (error instanceof AuthRequiredError) this.manifest = undefined;
+    if (error instanceof AuthRequiredError) this.forgetTarget();
     this.message(error instanceof Error ? error.message : String(error), true);
     this.emit("sync-error", error);
   }
@@ -149,6 +391,9 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       );
     const common = {
       appName,
+      allowSharedDriveAccess: this.hasAttribute("allow-shared-drive-access"),
+      pickerApiKey: this.getAttribute("picker-api-key") || undefined,
+      pickerAppId: this.getAttribute("picker-app-id") || undefined,
       clientId: this.getAttribute("client-id") ?? "",
       maxBackups: Number(this.getAttribute("max-backups") ?? 10),
     };
@@ -177,10 +422,11 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
   }
   set engine(engine: DriveSyncEngine<any>) {
     if (this.current === engine) return;
+    this.picker?.abort();
     this.unsubscribe?.();
     this.current = engine;
     this.originalId = engine.clientId;
-    this.manifest = undefined;
+    this.forgetTarget();
     if (this.isConnected) this.listen();
   }
   get engine(): DriveSyncEngine<any> {
@@ -188,6 +434,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     return this.current!;
   }
   connectedCallback() {
+    window.addEventListener("storage", this.storageChanged);
     this.get("label").textContent = this.getAttribute("label") || "Drive sync";
     this.get("open").hidden = this.hasAttribute("no-trigger");
     if (Object.hasOwn(this, "engine")) {
@@ -196,6 +443,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       this.engine = engine;
     }
     this.listen();
+    this.schedule();
   }
   private listen() {
     this.unsubscribe?.();
@@ -205,12 +453,15 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     });
   }
   disconnectedCallback() {
+    this.picker?.abort();
+    window.removeEventListener("storage", this.storageChanged);
+    window.clearTimeout(this.timer);
     this.unsubscribe?.();
     this.decide?.("abort");
     this.dialog.close();
   }
   showModal() {
-    if (this.dialog.open) return;
+    if (this.dialog.open || this.picker) return;
     this.dialog.showModal();
     this.message("");
     try {
@@ -246,13 +497,30 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     }
   }
   close() {
+    if (this.picker) {
+      this.picker.abort();
+      this.emit("sync-close");
+      return;
+    }
     if (!this.dialog.open) return;
     this.decide?.("abort");
     this.dialog.close();
     this.emit("sync-close");
   }
   private async refresh() {
-    this.manifest = (await this.engine.fetchManifest()).manifest;
+    if (
+      !this.destination &&
+      !this.engine.fixedFolder &&
+      !this.engine.sharedAccess
+    ) {
+      const saved = this.saved(this.targetKey);
+      if (saved) {
+        this.get("destination").hidden = false;
+        this.folderInput.value = saved;
+        return this.chooseFolder(saved);
+      }
+    }
+    this.loaded(await this.engine.fetchManifest());
   }
   private async task(fn: () => Promise<void>) {
     if (this.pending) return;
@@ -295,9 +563,45 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     this.get("help").hidden = signedIn && !this.settings;
     this.get("privacy").hidden = signedIn;
     if (signedIn) this.historyList();
+    const dest = this.destination;
+    const email = this.engine.accountEmail;
+    this.get("account").hidden = !email;
+    this.get("account").textContent = email || "";
+    this.get("expanded").hidden = !this.engine.allowSharedDriveAccess;
+    this.get("change").hidden = this.engine.fixedFolder;
+    this.get("pick").hidden = !this.engine.hasPicker;
+    this.get("change").textContent = this.get("destination").hidden
+      ? "Change folder"
+      : "Cancel";
+    this.get("access").textContent = dest
+      ? (this.engine.selectedFolderId ? "Linked folder" : "My Drive") +
+        (dest.canWrite ? " · Read and write" : " · Read only") +
+        (this.engine.sharedAccess === "write"
+          ? " · Full Drive grant"
+          : this.engine.sharedAccess === "read"
+            ? " · Drive read grant"
+            : "")
+      : "Select a folder to continue";
+    const link = this.get("folder") as HTMLAnchorElement;
+    link.hidden = !dest;
+    if (dest) {
+      link.href =
+        "https://drive.google.com/drive/folders/" +
+        encodeURIComponent(dest.folderId);
+      link.textContent = dest.folderName + " ↗";
+    }
     for (const el of this.root.querySelectorAll("button,input")) {
       if (el.id !== "close" && !el.closest("#options"))
         el.toggleAttribute("disabled", this.pending);
+    }
+    if (!dest?.canWrite) this.get("backup").toggleAttribute("disabled", true);
+    if (!dest) {
+      this.auto.disabled = this.interval.disabled = true;
+      this.get("sync").toggleAttribute("disabled", true);
+      this.get("refresh").toggleAttribute(
+        "disabled",
+        !this.engine.fixedFolder || this.pending,
+      );
     }
     if (!this.manifest?.history.length)
       this.get("restore").toggleAttribute("disabled", true);
@@ -375,10 +679,8 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     });
   }
   private conflict(c: ConflictContext) {
-    const choices: [string, ConflictResolution][] = [
-      ["Cancel", "abort"],
-      ["Keep local", "use-local"],
-    ];
+    const choices: [string, ConflictResolution][] = [["Cancel", "abort"]];
+    if (this.destination?.canWrite) choices.push(["Keep local", "use-local"]);
     if (c.remoteManifest.rev)
       choices.push(
         ["Use Drive", "use-remote"],
@@ -390,7 +692,10 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
         c.localRev +
         ". Drive is at version " +
         c.remoteManifest.rev +
-        ". Keeping local publishes a backup. Using Drive replaces local data.",
+        (this.destination?.canWrite
+          ? ". Keeping local publishes everything to this folder."
+          : ". This folder is read only.") +
+        " Using Drive replaces local data.",
       choices,
     );
   }
@@ -407,6 +712,12 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       );
       if (choice !== "use-remote") return;
       await this.engine.pull(entry.fileId);
+      if (entry.rev === this.manifest?.rev) this.resetSchedule();
+      else {
+        this.paused =
+          "Paused after historical restore. Choose Sync now when ready.";
+        this.schedule();
+      }
       this.message("Restored version " + entry.rev + " on this device.");
       this.emit("sync-complete", { action: "restore", entry });
       await this.refresh();

@@ -38,6 +38,23 @@ label{font-weight:600;color:var(--ink)}
 .actions{margin-top:16px;flex-wrap:wrap;gap:8px}
 .actions button{flex:auto}
 #history{margin-top:22px}
+.destination{margin-top:16px;border-block:1px solid var(--line);padding:12px 0;display:grid;gap:10px}
+.destination .row{gap:8px}
+.destination a{font-weight:600;overflow-wrap:anywhere}
+.destination button{flex-shrink:0}
+.destination small{display:block;font-size:12px}
+.destination form{margin:0;background:#f5f8f7;border-radius:10px;padding:12px}
+.destination input{padding:7px 9px;margin-bottom:6px}
+.destination .actions{margin-top:8px}
+.destination .actions button{font-size:12px;padding:6px 9px}
+#expanded{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--accent)}
+#expanded small{margin:7px 0}
+#pick{width:100%;font-size:13px;margin-bottom:10px;padding:7px}
+#interval{width:72px;text-align:center;margin:0;padding:5px}
+#rate{margin-left:auto;display:flex;align-items:center;gap:5px}
+#auto{width:17px;height:17px;margin:0;accent-color:var(--accent)}
+#autoNote{margin-top:3px}
 #list{max-height:min(296px,42vh);overflow:auto;margin-top:9px}
 .item{padding:12px 1px;border-top:1px solid var(--line)}
 .item small{display:block;font-size:12px;margin-top:3px}
@@ -65,6 +82,25 @@ a{color:var(--accent);font-size:13px}
 <button class="primary" id="connect">Connect Google Drive</button>
 </div>
 <div id="signedin" hidden>
+<div class="destination">
+<small id="account" hidden></small>
+<div class="row"><div><small id="access"></small><a id="folder" target="_blank" rel="noopener noreferrer"></a></div><button class="link" id="change">Change folder</button></div>
+<form id="destination" hidden>
+<button type="button" id="pick" hidden>Choose a folder in Google Drive</button>
+<label for="folderId">Shared AppSync folder link or ID</label>
+<input id="folderId" required autocomplete="off" placeholder="https://drive.google.com/drive/folders/…">
+<small>Use a trusted folder with an existing backup. Switching loads history only. Sync uses the same local data.</small>
+<div class="actions"><button class="primary">Open folder</button><button id="personal" type="button">Use My Drive</button></div>
+<details id="expanded" hidden>
+<summary>Shared folder missing? Request more access</summary>
+<small>First check the account above can open this folder in Drive. Google’s extra permissions cover <strong>all files in Drive</strong>. The app uses this session for the linked backup only.</small>
+<small>Read access lets the app view and download all Drive files. Full access also allows editing and deleting files. Use full access only for two-way sync with a trusted app.</small>
+<div class="actions"><button id="readGrant" type="button">Allow Drive read access</button><button id="writeGrant" type="button">Allow full Drive access</button></div>
+</details>
+</form>
+<div><div class="row"><input id="auto" type="checkbox"><label for="auto">Auto-sync</label><label id="rate">Every <input type="number" id="interval" min="5" max="300" step="1" required value="15" aria-label="Sync interval in minutes"> min</label></div>
+<small id="autoNote" role="status"></small></div>
+</div>
 <div class="actions"><button class="primary" id="sync">Sync now</button><button id="backup">Back up</button><button id="restore">Restore</button></div>
 </div>
 <p id="message" aria-live="polite"></p>

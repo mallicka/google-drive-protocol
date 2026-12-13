@@ -1,9 +1,13 @@
 export const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+export const DRIVE_READ_SCOPE =
+  "https://www.googleapis.com/auth/drive.readonly";
+export const DRIVE_WRITE_SCOPE = "https://www.googleapis.com/auth/drive";
 interface GoogleOAuth {
   initTokenClient(config: {
     client_id: string;
     scope: string;
     include_granted_scopes: boolean;
+    login_hint?: string;
     callback: (result: {
       access_token?: string;
       expires_in?: number;
@@ -49,7 +53,11 @@ export class GoogleBrowserAuth {
   private token = "";
   private expires = 0;
   private generation = 0;
-  constructor(private clientId: string) {}
+  constructor(
+    private clientId: string,
+    private scope = DRIVE_FILE_SCOPE,
+    private email?: string,
+  ) {}
   isAuthenticated() {
     return !!this.token && Date.now() < this.expires - 60000;
   }
@@ -66,14 +74,15 @@ export class GoogleBrowserAuth {
       oauth()!
         .initTokenClient({
           client_id: this.clientId,
-          scope: DRIVE_FILE_SCOPE,
+          scope: this.scope,
+          login_hint: this.email,
           include_granted_scopes: false,
           callback: (r) => {
             if (
               generation !== this.generation ||
               r.error ||
               !r.access_token ||
-              (r.scope && !r.scope.split(" ").includes(DRIVE_FILE_SCOPE))
+              (r.scope && !r.scope.split(" ").includes(this.scope))
             )
               return reject(new Error(r.error || "Drive authorization failed"));
             this.expires = Date.now() + Number(r.expires_in ?? 3600) * 1000;
@@ -83,7 +92,10 @@ export class GoogleBrowserAuth {
           error_callback: (e) =>
             reject(new Error("Google sign-in failed: " + e.type)),
         })
-        .requestAccessToken({ prompt: "" });
+        .requestAccessToken({
+          prompt:
+            this.scope === DRIVE_FILE_SCOPE ? "select_account" : "consent",
+        });
     });
   }
   invalidate() {

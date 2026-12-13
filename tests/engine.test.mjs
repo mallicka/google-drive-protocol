@@ -11,6 +11,7 @@ import {
   GoogleBrowserAuth,
   DriveRestClient,
   DRIVE_FILE_SCOPE,
+  parseDriveFolderId,
   sha256Hex,
   unpackSnapshot,
 } from "../dist/index.js";
@@ -40,6 +41,7 @@ function setup(t) {
             .filter(
               (f) =>
                 !f.trashed &&
+                (!q.includes("'me' in owners") || f.ownedByMe !== false) &&
                 (!parent || f.parents?.includes(parent)) &&
                 (folder
                   ? f.mimeType.endsWith("folder") &&
@@ -83,6 +85,7 @@ function setup(t) {
         const item = {
           ...file,
           ...meta,
+          capabilities: { canDownload: true, canModifyContent: true },
           content,
           id: file?.id ?? "id" + ++count,
           version: String(Number(file?.version ?? 0) + 1),
@@ -510,4 +513,168 @@ test("failed pushes reuse uploaded media and media conflicts download both compl
       app.state.files,
     );
   }
+});
+
+test("linked folders isolate personal discovery, respect viewers and require a choice after returning", async (t) => {
+  const drive = setup(t);
+  const owner = device();
+  owner.state.text = "team";
+  await owner.engine.push();
+  const folder = drive.files.get(drive.head.parents[0]);
+  folder.ownedByMe = false;
+  folder.capabilities = { canAddChildren: false };
+  const member = device();
+  member.state.text = "personal";
+  const mine = await member.engine.push();
+  assert.notEqual(drive.head.parents[0], folder.id);
+  const linked = await member.engine.selectFolder(
+    "https://drive.google.com/drive/u/1/folders/" + folder.id + "?usp=sharing",
+  );
+  assert.equal(linked.canWrite, false);
+  assert.equal(member.state.text, "personal");
+  await member.engine.pull();
+  assert.equal(member.state.text, "team");
+  member.state.text = "updated";
+  const total = drive.files.size;
+  await assert.rejects(member.engine.push(true), /Read-only/);
+  folder.capabilities.canAddChildren = true;
+  drive.files.get(linked.manifestFileId).capabilities.canModifyContent = false;
+  await assert.rejects(member.engine.sync(), /Read-only/);
+  assert.equal(drive.files.size, total);
+  drive.files.get(linked.manifestFileId).capabilities.canModifyContent = true;
+  assert.equal((await member.engine.sync()).rev, 2);
+  const personal = await member.engine.selectFolder();
+  assert.equal(personal.manifest.latestSnapshotId, mine.latestSnapshotId);
+  await assert.rejects(member.engine.sync(), SyncConflictError);
+  await member.engine.pull();
+  assert.equal(member.state.text, "personal");
+});
+
+test("folder links fail closed for wrong apps, missing manifests, bad URLs and inaccessible snapshots", async (t) => {
+  const drive = setup(t);
+  const { engine } = device();
+  const first = await engine.push();
+  const id = drive.head.parents[0];
+  assert.equal(parseDriveFolderId(id), id);
+  for (const bad of [
+    "",
+    "a/b",
+    "https://example.org/drive/folders/abc",
+    "https://drive.google.com/file/d/x/view",
+  ])
+    assert.throws(() => parseDriveFolderId(bad), /link or folder ID/);
+  await assert.rejects(
+    device({ appName: "Other" }).engine.selectFolder(id),
+    /another application/,
+  );
+  drive.files.get(first.latestSnapshotId).capabilities.canDownload = false;
+  await assert.rejects(engine.selectFolder(id), /cannot download/);
+  drive.head.trashed = true;
+  await assert.rejects(engine.selectFolder(id), /accessible manifest/);
+  assert.equal(engine.selectedFolderId, undefined);
+  assert.equal(drive.files.size, 3);
+});
+
+test("scheduled sync skips identical data, pulls clean changes, pauses on conflict and checks the target", async (t) => {
+  const drive = setup(t);
+  let ready = true;
+  const a = device({
+    canAutoSync: () => ready,
+    onConflict: () => assert.fail("timer must not resolve a conflict"),
+  });
+  const b = device();
+  await a.engine.connect();
+  const { folderId } = await a.engine.fetchManifest();
+  await a.engine.syncScheduled(folderId);
+  assert.equal((await a.engine.syncScheduled(folderId)).rev, 1);
+  assert.equal(drive.files.size, 3);
+  a.state.text = "outgoing";
+  assert.equal((await a.engine.syncScheduled(folderId)).rev, 2);
+  await b.engine.pull();
+  b.state.text = "remote";
+  await b.engine.push();
+  await a.engine.syncScheduled(folderId);
+  assert.equal(a.state.text, "remote");
+  b.state.text = "other";
+  await b.engine.push();
+  a.state.text = "local";
+  await assert.rejects(a.engine.syncScheduled(folderId), SyncConflictError);
+  assert.equal(a.state.text, "local");
+  await assert.rejects(a.engine.syncScheduled("wrong"), /folder changed/);
+  ready = false;
+  assert.throws(() => a.engine.syncScheduled(folderId), /unavailable/);
+  ready = true;
+  a.engine.disconnect();
+  assert.throws(() => a.engine.syncScheduled(folderId), /unavailable/);
+});
+
+test("shared access retries 404 with separate user consent and verifies the account and write mode", async (t) => {
+  const drive = setup(t);
+  await device().engine.push();
+  const id = drive.head.parents[0];
+  drive.files.get(id).capabilities = { canAddChildren: true };
+  const rest = globalThis.fetch;
+  const scopes = [];
+  let other = false;
+  globalThis.google = {
+    accounts: {
+      oauth2: {
+        initTokenClient: ({ scope, callback, include_granted_scopes }) => ({
+          requestAccessToken() {
+            assert.equal(include_granted_scopes, false);
+            scopes.push(scope);
+            callback({
+              access_token: scope.split("/").pop(),
+              scope,
+              expires_in: 3600,
+            });
+          },
+        }),
+      },
+    },
+  };
+  t.after(() => delete globalThis.google);
+  t.mock.method(globalThis, "fetch", async (url, req) => {
+    const token = req.headers.get("authorization");
+    if (url.includes("/about?"))
+      return Response.json({
+        user: {
+          permissionId: other ? "other" : "account",
+          emailAddress: "member@example.com",
+        },
+      });
+    if (token === "Bearer drive.file" && url.includes("/files/" + id + "?"))
+      return Response.json({}, { status: 404 });
+    if (url.includes("in+owners")) assert.equal(token, "Bearer drive.file");
+    req.headers.set("authorization", "Bearer test-token");
+    return rest(url, req);
+  });
+  const { engine, state } = device({
+    getAccessToken: undefined,
+    allowSharedDriveAccess: true,
+  });
+  await engine.connect();
+  assert.equal(engine.accountEmail, "member@example.com");
+  await assert.rejects(engine.selectFolder(id), /404/);
+  assert.deepEqual(scopes, [DRIVE_FILE_SCOPE]);
+  other = true;
+  await assert.rejects(
+    engine.authorizeFolder(id, "write"),
+    /same Google account/,
+  );
+  assert.equal(engine.selectedFolderId, undefined);
+  other = false;
+  assert.equal((await engine.authorizeFolder(id, "read")).canWrite, false);
+  await engine.pull();
+  state.text = "new";
+  await assert.rejects(engine.push(), /Read-only/);
+  assert.equal((await engine.authorizeFolder(id, "write")).canWrite, true);
+  assert.equal((await engine.push()).rev, 2);
+  await engine.selectFolder();
+  assert.equal(engine.sharedAccess, undefined);
+  await assert.rejects(engine.selectFolder(id), /404/);
+  assert.deepEqual(
+    scopes.map((s) => s.split("/").pop()),
+    ["drive.file", "drive", "drive.readonly", "drive"],
+  );
 });

@@ -139,6 +139,14 @@ export interface DriveSyncConfig<T> {
   folderName?: string;
   /** An existing folder accessible to drive.file, for example selected via Google Picker. */
   folderId?: string;
+  /** Expose explicit, optional Drive-wide OAuth prompts for shared folder access. */
+  allowSharedDriveAccess?: boolean;
+  /** Browser key restricted to the Google Picker API and authorized origins. */
+  pickerApiKey?: string;
+  /** Numeric project number. Defaults to the Google OAuth client ID prefix. */
+  pickerAppId?: string;
+  /** Return false while editing, studying or otherwise unable to accept a restore. */
+  canAutoSync?: () => boolean;
   maxBackups?: number;
   deviceId?: string;
   useWorker?: boolean;

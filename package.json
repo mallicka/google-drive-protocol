@@ -1,6 +1,6 @@
 {
   "name": "drive-sync-protocol",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Local-first Google Drive sync with versioned ZIP snapshots for browser apps",
   "license": "MIT",
   "type": "module",

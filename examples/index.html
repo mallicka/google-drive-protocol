@@ -215,8 +215,8 @@
       }
     </style>
     <script
-      src="https://drive-sync-protocol.vercel.app/v0.2.0/drive-sync.min.js"
-      integrity="sha384-l+sMUmRTOtEZ4DAnYQ0v9DpzFhhHmOeP8QMDt5AtVG7oy8s4l26HsNSvKOcvhD5r"
+      src="https://drive-sync-protocol.vercel.app/v0.4.0/drive-sync.min.js"
+      integrity="sha384-KPxb0WSXfreLcmaNyQTazTi1m3Mk7WDnQqUXA9iRM3kEEIR4W/EKmwf2PNxpznfi"
       crossorigin="anonymous"
     ></script>
   </head>
@@ -269,6 +269,7 @@
               id="drive"
               app-name="Fieldnotes"
               client-id=""
+              picker-api-key=""
               label="Open Drive sync"
             ></drive-sync>
             <p id="message" role="status">Only this scratchpad is included.</p>
@@ -288,7 +289,7 @@
       </article>
     </main>
     <footer>
-      <span>Drive Sync Protocol &nbsp; / &nbsp; v0.2.0</span
+      <span>Drive Sync Protocol &nbsp; / &nbsp; v0.4.0</span
       ><a
         href="https://console.cloud.google.com/auth/clients"
         target="_blank"
@@ -315,6 +316,7 @@
       const engine = (widget.engine = createDriveSync({
         appName: "Fieldnotes",
         clientId: widget.getAttribute("client-id"),
+        pickerApiKey: widget.getAttribute("picker-api-key"),
         adapter,
         schema,
       }));

@@ -16,6 +16,32 @@ Write a note and click **Download ZIP** to try the archive without signing in. C
 2. Create a [Web application OAuth client](https://console.cloud.google.com/auth/clients). Under Authorized JavaScript origins, add both `http://localhost` and `http://localhost:5173` for local tests, plus each production app origin. Register the page origin, including its port, without a path. The CDN host only serves JavaScript. Opening a page via `file://` will not work for OAuth.
 3. Enter the public ID ending in `.apps.googleusercontent.com`. Keep all client secrets out of the page. The SDK loads [Google Identity Services](https://developers.google.com/identity/oauth2/web/guides/use-token-model) on demand, uses [drive.file](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), and holds the token in memory. After expiration or a 401, ask the user to reconnect.
 
+### Shared folders
+
+1. Have the owner make a backup, open the folder link in the widget and share that **My Drive folder** with a trusted collaborator through Google Drive. Share the complete folder, including its manifest, snapshots and media. Everyone with access may be able to read earlier versions.
+2. Connect in the same app with the same Google Cloud project. Check the connected account. Under **Change folder**, choose **Choose a folder in Google Drive** if configured, or paste the link or ID and select **Open folder**. Check the folder link and access label. Choose **Restore** to adopt its contents. For testing, use a second browser profile with disposable local data.
+3. **Use My Drive** switches back. Both targets use the same local library. The SDK remembers the linked destination for this app and client. A different last-synced folder with differing data requires a decision before publication. Keeping local publishes the entire local library. There is no record-level merge.
+
+Google [folder sharing](https://developers.google.com/workspace/drive/api/guides/manage-sharing) and [per-file OAuth authorization](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) are separate. A link cannot grant the app access. The SDK keeps `drive.file`. If the folder or its files are invisible to this app, linking can fail despite access in Drive. No automatic permission upgrade is attempted. Check both accounts, app test users and organization sharing policies. This feature targets individually shared My Drive folders. Organization-owned Shared Drives are outside this release.
+
+The widget checks the linked folder, matching manifest, latest snapshot access and media directory when needed. Restoring verifies the requested files. Viewers can restore downloadable versions. Publishing requires permission to add children and update the manifest. Google can still restrict individual media, uploads or cleanup. Some old files owned by another user may remain after history rolls off.
+
+### Google Picker and optional shared access
+
+Enable the [Google Picker API](https://developers.google.com/workspace/drive/picker/guides/web-picker) in the OAuth project. Create a browser key restricted to the Picker API and to your app origins (e.g. `http://localhost:5173/*`) plus `https://docs.google.com/*` for the Picker iframe. This key is visible to browsers. Keep OAuth secrets out of frontend settings.
+
+Set `picker-api-key` on a standalone element or supply `pickerApiKey` to `createDriveSync` for React and custom engines. In the examples, set `GOOGLE_PICKER_API_KEY` in the ignored `.env.local` and restart the demo. The numeric Cloud project number defaults to the prefix of the OAuth client ID. Override with `picker-app-id` or `pickerAppId` if needed. The SDK loads Google Picker on demand. Cancellation preserves the destination.
+
+If Drive returns 404, confirm the exact connected account can open the folder in Drive. Pick it using **Shared with me**. Google can still limit access to the manifest or individual backup files. For deployments that need it, enable the optional consent buttons with `allowSharedDriveAccess: true` or the `allow-shared-drive-access` attribute. The SDK defaults this setting to off. A user must choose a separate Google prompt for Drive-wide reading (`drive.readonly`) or full read/write/delete access (`drive`). These are [restricted scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). Review verification requirements and Workspace policies before deployment. The owner must still grant Drive sharing rights.
+
+The SDK checks that the second grant belongs to the same account, uses it for the selected library, and discards the extra token on disconnect or successful destination change. The Google grant itself can persist. Reconnect and request access again after expiry. External token providers manage their own grants.
+
+### Scheduled sync
+
+The HTML and React widgets offer **Auto-sync** with any whole number of minutes from 5 to 300. It defaults to off. Settings and the next check are stored per app, OAuth client and destination in this browser. A check can publish local edits or restore a clean remote update. Equal snapshots reuse the current revision. Conflicts and errors pause scheduled checks for manual review. Historical restores pause the current schedule until a manual sync or a return to the latest version.
+
+Keep the component mounted. Checks wait while the tab is hidden, offline or busy. Closing the dialog is fine. The [Google browser token model](https://developers.google.com/identity/oauth2/web/guides/use-token-model) requires a user gesture to reconnect after expiry. An overdue check can run on reconnect. For long-lived sessions, the host can supply a token provider. Use `canAutoSync: () => !editing` to defer checks while editing. Listen for `sync-error` and `sync-complete` (action `auto`) outside the dialog. Checks still read and hash local data, including attached media.
+
 ### Live smoke test
 
 Optionally set `GOOGLE_CLIENT_ID` in a git-ignored `.env.local` before starting the demo. The server prefills this public ID in the local pages. The distributed examples contain no ID. Open [the live check](http://localhost:5173/live) and approve the Google prompt. It uses the pinned CDN release, creates a randomly named test folder, uploads two small samples, checks duplicate skipping, verifies media reuse and restores both versions in memory. The folder is left for inspection. Only stage names and pass or fail codes are sent to the local development server.
@@ -27,8 +53,8 @@ On 2026-12-13, live Drive checks verified both current and historical restores o
 For a page that already saves JSON under `notes.v1`, add the script and one element. Change the app name and key to match your app. The button opens a dialog with connection settings, sync, backup, conflicts and a version history. Restores ask for confirmation.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.2.0/drive-sync.min.js"
-  integrity="sha384-l+sMUmRTOtEZ4DAnYQ0v9DpzFhhHmOeP8QMDt5AtVG7oy8s4l26HsNSvKOcvhD5r"
+<script src="https://drive-sync-protocol.vercel.app/v0.4.0/drive-sync.min.js"
+  integrity="sha384-KPxb0WSXfreLcmaNyQTazTi1m3Mk7WDnQqUXA9iRM3kEEIR4W/EKmwf2PNxpznfi"
   crossorigin="anonymous"></script>
 <drive-sync app-name="MyNotes" storage-key="notes.v1"></drive-sync>
 ```
@@ -107,7 +133,7 @@ This minimal example stops on conflicts. The [full standalone page](examples/ind
 
 ## TypeScript package
 
-The npm package is built locally. Run `npm pack`, then install the resulting file in your app with `npm install /path/to/drive-sync-protocol-0.2.0.tgz`. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
+The npm package is built locally. Run `npm pack`, then install the resulting file in your app with `npm install /path/to/drive-sync-protocol-0.4.0.tgz`. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
 
 ```ts
 import { createDriveSync, createIndexedDBOpfsAdapter } from 'drive-sync-protocol'
@@ -163,6 +189,10 @@ The OPFS adapter transfers fresh buffers to workers. Custom adapters should keep
 | `subscribe(listener)` | Observe status including hashing, uploading and downloading. Returns an unsubscribe function |
 | `connect()` | Start authorization from a user action |
 | `sync()` | Compare against the last successful local and remote hashes, then upload, restore, skip or ask for conflict resolution |
+| `selectFolder(linkOrId?)` | Validate a linked AppSync folder and load its history. Omit the argument for My Drive. A host-provided `folderId` locks the destination. |
+| `pickFolder(signal?)` | Open the configured Google Picker and return an ID or null. Pass the ID to selectFolder after selection. |
+| `authorizeFolder(linkOrId, "read" \| "write")` | Explicitly request expanded access from a user action. Requires the optional consent setting. |
+| `syncScheduled(folderId)` | Check a connected destination without invoking conflict callbacks. The widget handles scheduling. |
 | `watch(onError)` | Sync now and on focus or reconnect to the network. Call the returned stop function on teardown. |
 | `push()` | Back up local data, skipping identical snapshots and protecting a changed remote head |
 | `push(true)` | Explicitly publish local data over the current head as a new revision. Reserve for confirmed overrides. |

@@ -29,6 +29,10 @@
   window.google = fakeGoogle;
   window.fetch = async (url, req) => {
     const u = new URL(url);
+    if (u.pathname.endsWith("/about"))
+      return Response.json({
+        user: { permissionId: "member", emailAddress: "member@example.com" },
+      });
     const q = u.searchParams.get("q");
     const id = u.pathname.split("/").pop();
     if (q) {
@@ -40,6 +44,18 @@
           : list.filter((f) => f.name === "manifest.json");
       return Response.json({ files });
     }
+    if (id === "shared")
+      return Response.json({
+        name: "Team",
+        mimeType: "application/vnd.google-apps.folder",
+        capabilities: { canAddChildren: false },
+      });
+    if (u.searchParams.has("fields") && !req.method && records.has(id))
+      return Response.json({
+        parents: ["shared"],
+        mimeType: "application/zip",
+        capabilities: { canDownload: true },
+      });
     if (req.method === "POST" || req.method === "PATCH") {
       const boundary = req.headers.get("Content-Type").split("boundary=")[1];
       const bytes = new Uint8Array(await req.body.arrayBuffer());
@@ -66,6 +82,7 @@
     const d = document.createElement("drive-sync");
     d.setAttribute("app-name", key);
     d.setAttribute("storage-key", key);
+    d.setAttribute("picker-api-key", "browser-test");
     document.body.append(d);
     return d;
   };
@@ -130,6 +147,173 @@
       JSON.parse(localStorage.getItem(key)).v === 2,
       "resolve a conflict using Drive",
     );
+    const originalTimeout = window.setTimeout;
+    const originalClear = window.clearTimeout;
+    let timer;
+    window.setTimeout = (fn, ms, ...rest) => {
+      if (ms < 290000) return originalTimeout(fn, ms, ...rest);
+      timer = { fn, ms };
+      return -99;
+    };
+    window.clearTimeout = (id) => {
+      if (id === -99) timer = undefined;
+      else originalClear(id);
+    };
+    try {
+      const setMinutes = (n) => {
+        part("interval").value = String(n);
+        part("interval").dispatchEvent(new Event("change"));
+      };
+      setMinutes(300);
+      click("auto");
+      check(timer?.ms > 17999000 && timer.ms <= 18000000, "five hour timer");
+      setMinutes(5);
+      check(timer?.ms > 299000 && timer.ms <= 300000, "five minute timer");
+      click("close");
+      await timer.fn();
+      check(
+        part("list").children.length === 2 && records.size === 3,
+        "closed dialog checks unchanged state without uploading",
+      );
+      localStorage.setItem(key, '{"v":3}');
+      await timer.fn();
+      check(
+        part("list").children.length === 3 && records.size === 4,
+        "automatic upload on change",
+      );
+      click("open");
+      await wait(() => !part("sync").disabled);
+      click("change");
+      check(
+        part("account").textContent === "member@example.com" &&
+          part("expanded").hidden,
+        "account displayed and expanded grants disabled by default",
+      );
+      let response,
+        disposed = 0;
+      class Builder {
+        views = [];
+        addView(view) {
+          this.views.push(view);
+          return this;
+        }
+        setAppId(id) {
+          this.id = id;
+          return this;
+        }
+        setDeveloperKey(key) {
+          this.key = key;
+          return this;
+        }
+        setOrigin(origin) {
+          this.origin = origin;
+          return this;
+        }
+        setTitle() {
+          return this;
+        }
+        setOAuthToken(token) {
+          this.token = token;
+          return this;
+        }
+        setCallback(cb) {
+          this.cb = cb;
+          return this;
+        }
+        build() {
+          if (
+            this.id !== "10001" ||
+            this.key !== "browser-test" ||
+            this.token !== "disposable" ||
+            this.origin !== location.origin ||
+            this.views.map((x) => x.owned).join() !== "false,true"
+          )
+            throw Error("Picker builder arguments");
+          return this;
+        }
+        setVisible() {
+          response = this.cb;
+        }
+        dispose() {
+          disposed++;
+        }
+      }
+      fakeGoogle.picker = {
+        PickerBuilder: Builder,
+        ViewId: { FOLDERS: "folders" },
+        DocsView: class {
+          setIncludeFolders() {
+            return this;
+          }
+          setSelectFolderEnabled() {
+            return this;
+          }
+          setOwnedByMe(owned) {
+            this.owned = owned;
+            return this;
+          }
+          setLabel() {
+            return this;
+          }
+        },
+      };
+      click("pick");
+      await wait(() => response);
+      check(
+        !part("dialog").open,
+        "picker iframe can receive input outside native modal",
+      );
+      response({ action: "cancel" });
+      await wait(() => !part("sync").disabled);
+      check(
+        disposed === 1 &&
+          part("dialog").open &&
+          !widget.engine.selectedFolderId,
+        "cancel keeps current library",
+      );
+      response = undefined;
+      click("pick");
+      await wait(() => response);
+      response({ action: "picked", docs: [{ id: "shared" }] });
+      await wait(() => !part("sync").disabled);
+      check(
+        disposed === 2 &&
+          widget.engine.selectedFolderId === "shared" &&
+          records.size === 4 &&
+          JSON.parse(localStorage.getItem(key)).v === 3,
+        "picker opens shared history without importing or uploading",
+      );
+      click("change");
+      click("personal");
+      await wait(() => !part("sync").disabled);
+      click("change");
+      part("folderId").value = "https://drive.google.com/drive/folders/shared";
+      part("destination").requestSubmit();
+      await wait(() => !part("sync").disabled);
+      check(
+        part("access").textContent.includes("Read only") &&
+          part("backup").disabled &&
+          !timer,
+        "viewer mode and separate folder settings",
+      );
+      click("change");
+      click("personal");
+      await wait(() => !part("sync").disabled);
+      check(
+        part("auto").checked && part("interval").value === "5" && !!timer,
+        "return to personal schedule",
+      );
+      click("disconnect");
+      check(!timer, "disconnect cancels timer");
+      click("connect");
+      await wait(() => !part("signedin").hidden && !part("sync").disabled);
+      check(timer && part("auto").checked, "reconnect remembers schedule");
+      setMinutes(301);
+      check(!timer && !part("auto").checked, "reject out-of-range schedule");
+    } finally {
+      window.setTimeout = originalTimeout;
+      window.clearTimeout = originalClear;
+    }
     click("disconnect");
     check(!widget.engine.isAuthenticated(), "disconnect clears the session");
     click("close");

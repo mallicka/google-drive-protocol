@@ -13,8 +13,8 @@ description: Add user-owned Google Drive backups, cross-device sync, or version 
 6. Surface conflicts. Let users compare revisions, cancel, or download both ZIPs. Return `use-local` or `use-remote` only for a deliberate choice. On a concurrent write, reload history. Avoid automatic force pushes. Stop any `watch()` subscription on disconnect.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.2.0/drive-sync.min.js"
-  integrity="sha384-l+sMUmRTOtEZ4DAnYQ0v9DpzFhhHmOeP8QMDt5AtVG7oy8s4l26HsNSvKOcvhD5r"
+<script src="https://drive-sync-protocol.vercel.app/v0.4.0/drive-sync.min.js"
+  integrity="sha384-KPxb0WSXfreLcmaNyQTazTi1m3Mk7WDnQqUXA9iRM3kEEIR4W/EKmwf2PNxpznfi"
   crossorigin="anonymous"></script>
 ```
 

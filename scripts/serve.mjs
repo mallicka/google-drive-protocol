@@ -73,6 +73,11 @@ createServer(async (req, res) => {
       body = body.toString().replace(script, demo.match(script)[0]);
     }
     const clientId = process.env.GOOGLE_CLIENT_ID;
+    const pickerKey = process.env.GOOGLE_PICKER_API_KEY;
+    if (pickerKey && /^[\w-]+$/.test(pickerKey) && file.endsWith(".html"))
+      body = body
+        .toString()
+        .replace('picker-api-key=""', 'picker-api-key="' + pickerKey + '"');
     if (
       clientId &&
       /^[a-zA-Z0-9.-]+\.apps\.googleusercontent\.com$/.test(clientId) &&

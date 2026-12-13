@@ -13,7 +13,7 @@ Local-first apps (`IndexedDB`, `OPFS`, `localStorage`) offer instant performance
 `drive-sync-protocol` solves this by treating a dedicated folder in the user's personal Google Drive (`AppSync - <AppName>`) as a versioned, content-addressed snapshot store:
 
 - **Zero Backend Required**: Pure client-side Google Identity Services (GIS) OAuth 2.0 + Google Drive v3 REST API.
-- **Limited Drive access**. The SDK requests `https://www.googleapis.com/auth/drive.file` for files created or opened through your app.
+- **Limited Drive access**. By default the SDK requests `https://www.googleapis.com/auth/drive.file` for files created or opened through your app.
 - **Bring Your Own Client ID**: Ship a default OAuth Client ID *and* let power users paste their own Google Cloud Client ID in settings so your app works forever independently.
 - **Non-Blocking Web Worker Pipeline**: Runs `fflate` ZIP compression and `SHA-256` hashing off the main thread so large media decks never stall your UI.
 - **Content-Addressed Blob Deduplication (`/blobs/<sha256>`)**: Binary media files (audio, images, attachments) are hashed and uploaded once. Incremental syncs only zip and upload lightweight JSON changes.
@@ -24,7 +24,7 @@ Local-first apps (`IndexedDB`, `OPFS`, `localStorage`) offer instant performance
 ## Installation
 
 ```bash
-npm install /path/to/drive-sync-protocol-0.2.0.tgz zod
+npm install /path/to/drive-sync-protocol-0.4.0.tgz zod
 ```
 
 Run `npm pack` in this repository to build the tarball. For the optional modal, use React 18 or newer. See the [HTML and React integration guide](README.md).
@@ -173,7 +173,7 @@ To use `drive-sync-protocol`—either as a **developer** deploying an app or as 
    - **Developer contact information**: Enter your email address.
 4. Click **Save and Continue**.
 5. On the **Scopes** step, click **Add or Remove Scopes**, search for `drive.file`, select **`.../auth/drive.file`**, and click **Update → Save and Continue**.
-   > **Note:** Because `drive.file` is a non-sensitive, per-file scope, you do **not** need to submit your app for Google's restricted-scope security verification.
+   > **Note:** Optional expanded sharing permissions require separate review. Because `drive.file` is a non-sensitive, per-file scope, you do **not** need to submit your app for Google's restricted-scope security verification.
 6. *(Optional for Personal / Testing Mode)*: If you keep the app in **Testing** mode instead of clicking **Publish App**, add your own Google email address under **Test users** so you can sign in immediately.
 
 ### Step 4: Create a Web OAuth 2.0 Client ID

@@ -17,6 +17,18 @@ export interface DriveFileMeta {
   version?: string;
   mimeType?: string;
   sha256Checksum?: string;
+  capabilities?: { canModifyContent?: boolean; canDownload?: boolean };
+}
+export function parseDriveFolderId(input: string) {
+  const value = input.trim();
+  const match =
+    /^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)\/?(?:[?#].*)?$/.exec(
+      value,
+    );
+  const id = match?.[1] ?? value;
+  if (!/^[\w-]{1,256}$/.test(id))
+    throw Error("Enter a Google Drive folder link or folder ID.");
+  return id;
 }
 export class ConcurrentWriteError extends Error {
   constructor(
@@ -40,6 +52,10 @@ export class DriveRestClient {
       throw new AuthRequiredError();
     }
     if (res.status === 412) throw new ConcurrentWriteError();
+    if (res.status === 404)
+      throw Error(
+        "Drive item not found (404). Check sharing, the selected account and whether this Google app has access to the item.",
+      );
     if (!res.ok) {
       const reason = await res
         .json()
@@ -59,7 +75,7 @@ export class DriveRestClient {
       q: query + " and trashed = false",
       spaces: "drive",
       fields:
-        "nextPageToken,incompleteSearch,files(id,name,modifiedTime,version,mimeType,sha256Checksum,size,appProperties)",
+        "nextPageToken,incompleteSearch,files(id,name,modifiedTime,version,mimeType,sha256Checksum,size,appProperties,capabilities(canModifyContent,canDownload))",
     });
 
     do {
@@ -70,6 +86,34 @@ export class DriveRestClient {
       if (!page.nextPageToken) break;
       params.set("pageToken", page.nextPageToken);
     } while (true);
+  }
+  async account() {
+    const { user } = await (
+      await this.request(
+        "https://www.googleapis.com/drive/v3/about?fields=user(permissionId,emailAddress)",
+      )
+    ).json();
+    if (!user?.permissionId)
+      throw Error("Could not verify the connected Google account.");
+    return {
+      id: String(user.permissionId),
+      email: String(user.emailAddress ?? ""),
+    };
+  }
+  async checkMedia(parent: string, ids: Set<string>) {
+    if (!ids.size) return;
+    const dir = await this.findSubfolder(parent, "blobs");
+    if (dir) {
+      for await (const f of this.list(
+        quote(dir.id) + " in parents and mimeType = 'application/octet-stream'",
+      )) {
+        if (f.capabilities?.canDownload) ids.delete(f.id);
+      }
+    }
+    if (ids.size)
+      throw Error(
+        "Some media is unavailable in this shared backup. Check file access.",
+      );
   }
   private async unique(query: string): Promise<DriveFileMeta | null> {
     let match: DriveFileMeta | null = null;
@@ -119,7 +163,11 @@ export class DriveRestClient {
       parent
         ? this.findSubfolder(parent, name)
         : this.unique(
-            "name = " + quote(name) + " and mimeType = " + quote(FOLDER),
+            "name = " +
+              quote(name) +
+              " and mimeType = " +
+              quote(FOLDER) +
+              " and 'me' in owners",
           );
     const existing = await find();
     if (existing) return existing.id;
@@ -138,12 +186,42 @@ export class DriveRestClient {
     return created.id;
   }
   async checkFolder(id: string) {
+    await this.folderInfo(id);
+    return id;
+  }
+  async folderInfo(id: string) {
     const folder = await (
-      await this.request(API + path(id) + "?fields=mimeType,trashed")
+      await this.request(
+        API +
+          path(id) +
+          "?fields=name,mimeType,trashed,ownedByMe,capabilities(canAddChildren)",
+      )
     ).json();
     if (folder.trashed || folder.mimeType !== FOLDER)
       throw new Error("Invalid Drive folder");
-    return id;
+    return {
+      name: String(folder.name ?? id),
+      owned: folder.ownedByMe === true,
+      canAdd: folder.capabilities?.canAddChildren === true,
+    };
+  }
+  async checkSnapshot(parent: string, id: string) {
+    const file = await (
+      await this.request(
+        API +
+          path(id) +
+          "?fields=parents,trashed,mimeType,capabilities(canDownload)",
+      )
+    ).json();
+    if (
+      file.trashed ||
+      !file.parents?.includes(parent) ||
+      file.mimeType !== "application/zip" ||
+      file.capabilities?.canDownload !== true
+    )
+      throw Error(
+        "This app cannot download the shared snapshot in that folder.",
+      );
   }
   findFileInFolder(folderId: string, fileName: string) {
     return this.unique(

@@ -7,6 +7,8 @@ const key = "fieldnotes.v1";
 const engine = createDriveSync({
   appName: "Fieldnotes",
   clientId: document.querySelector("#mount")?.getAttribute("client-id") ?? "",
+  pickerApiKey:
+    document.querySelector("#mount")?.getAttribute("picker-api-key") ?? "",
   adapter: createJsonStorageAdapter({ key, initial: { text: "" } }),
   schema: {
     parse(value: unknown) {
