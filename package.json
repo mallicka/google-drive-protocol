@@ -1,6 +1,6 @@
 {
   "name": "drive-sync-protocol",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "description": "Local-first Google Drive sync with versioned ZIP snapshots for browser apps",
   "license": "MIT",
   "type": "module",
@@ -12,6 +12,11 @@
       "import": "./dist/index.js"
     },
     "./drive-sync.min.js": "./dist/drive-sync.min.js",
+    "./supabase": {
+      "types": "./dist/supabase.d.ts",
+      "import": "./dist/supabase.js"
+    },
+    "./broker": "./broker/server.mjs",
     "./react": {
       "types": "./dist/react.d.ts",
       "import": "./dist/react.js"
@@ -23,18 +28,27 @@
     "dist",
     "SKILL.md",
     "PROTOCOL.md",
+    "OAUTH-BACKEND.md",
+    "broker/server.mjs",
+    "broker/callback.html",
+    "broker/.env.example",
+    "supabase/functions/_shared",
+    "supabase/functions/drive-broker/index.ts",
+    "supabase/migrations",
     "examples/index.html",
     "examples/react.tsx",
     "examples/react.html",
     "THIRD_PARTY_LICENSES.txt"
   ],
   "scripts": {
+    "broker": "node --env-file=broker/.env broker/server.mjs",
     "build": "tsc && node scripts/build.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "demo": "npm run build && node --env-file-if-exists=.env.local scripts/serve.mjs",
     "prepack": "npm run build"
   },
   "devDependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "esbuild": "^0.28.2",

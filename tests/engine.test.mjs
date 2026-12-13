@@ -50,7 +50,9 @@ function setup(t) {
                       : f.name !== "blobs")
                   : media
                     ? f.mimeType === "application/octet-stream"
-                    : f.name === "manifest.json"),
+                    : q.includes("application/zip")
+                      ? f.mimeType === "application/zip"
+                      : f.name === "manifest.json"),
             )
             .map(({ content, ...f }) => f),
         });
@@ -256,7 +258,8 @@ test("cleanup refuses modified archives", async (t) => {
   const file = d.files.get(first.latestSnapshotId);
   file.parents = ["elsewhere"];
   a.state.text = "second";
-  await a.engine.push();
+  await assert.rejects(a.engine.push(), /Latest version unavailable/);
+  await a.engine.repairLatest(d.head.parents[0], first.latestSnapshotId);
   assert.equal(errors.length, 1);
   assert.equal(file.trashed, undefined);
 });
@@ -568,7 +571,11 @@ test("folder links fail closed for wrong apps, missing manifests, bad URLs and i
     /another application/,
   );
   drive.files.get(first.latestSnapshotId).capabilities.canDownload = false;
-  await assert.rejects(engine.selectFolder(id), /cannot download/);
+  assert.match(
+    (await engine.selectFolder(id)).unavailable[first.latestSnapshotId],
+    /cannot download/,
+  );
+  await engine.selectFolder();
   drive.head.trashed = true;
   await assert.rejects(engine.selectFolder(id), /accessible manifest/);
   assert.equal(engine.selectedFolderId, undefined);
@@ -677,4 +684,138 @@ test("shared access retries 404 with separate user consent and verifies the acco
     scopes.map((s) => s.split("/").pop()),
     ["drive.file", "drive", "drive.readonly", "drive"],
   );
+});
+
+test("deleting a folder or manifest never recreates an established library during sync", async (t) => {
+  const drive = setup(t);
+  let meta;
+  const { engine, state } = device({
+    adapter: {
+      async exportState() {
+        return { data: state };
+      },
+      async importState() {
+        assert.fail("unexpected import");
+      },
+      async setMeta(_, v) {
+        meta = v;
+      },
+      async getMeta() {
+        return meta;
+      },
+    },
+  });
+  await engine.push();
+  const folder = drive.files.get(drive.head.parents[0]);
+  const total = drive.files.size;
+  folder.trashed = true;
+  await assert.rejects(engine.sync(), /backup folder was deleted/);
+  await assert.rejects(
+    device({
+      adapter: { getMeta: async () => meta, setMeta: async () => {} },
+    }).engine.fetchManifest(),
+    /backup folder was deleted/,
+  );
+  await assert.rejects(
+    device().engine.selectFolder(folder.id),
+    /in Drive Trash/,
+  );
+  folder.trashed = false;
+  drive.head.trashed = true;
+  await assert.rejects(engine.push(), /manifest was deleted/);
+  await assert.rejects(device().engine.fetchManifest(), /manifest was deleted/);
+  assert.equal(drive.files.size, total);
+  drive.head.trashed = false;
+  assert.equal((await engine.sync()).rev, 1);
+});
+test("history keeps accessible backups when the head or an older snapshot disappears", async (t) => {
+  const drive = setup(t);
+  const a = device(),
+    b = device();
+  const older = await a.engine.push();
+  a.state.text = "latest";
+  const latest = await a.engine.push();
+  const folder = drive.files.get(drive.head.parents[0]);
+  folder.capabilities = { canAddChildren: true };
+  const zip = drive.files.get(latest.latestSnapshotId);
+  zip.trashed = true;
+  const { unavailable } = await b.engine.selectFolder(folder.id);
+  assert.match(unavailable[zip.id], /deleted/);
+  assert.equal(unavailable[older.latestSnapshotId], undefined);
+  b.state.text = "unsaved";
+  await assert.rejects(b.engine.pull(), /Version 2 is unavailable/);
+  assert.equal(b.state.text, "unsaved");
+  await b.engine.pull(older.latestSnapshotId);
+  assert.equal(b.state.text, "first");
+  await assert.rejects(a.engine.sync(), /Latest version unavailable/);
+  zip.trashed = false;
+  await assert.rejects(
+    a.engine.repairLatest(folder.id, zip.id),
+    ConcurrentWriteError,
+  );
+  drive.files.delete(zip.id);
+  const repaired = await a.engine.repairLatest(folder.id, zip.id);
+  assert.equal(repaired.rev, 3);
+  assert.equal((await a.engine.sync()).rev, 3);
+  assert.match((await b.engine.fetchManifest()).unavailable[zip.id], /deleted/);
+  await b.engine.pull();
+  assert.equal(b.state.text, "latest");
+});
+test("missing media affects only the revisions that reference it", async (t) => {
+  const drive = setup(t),
+    a = mediaDevice();
+  const first = await a.engine.push();
+  a.state.files = {};
+  const next = await a.engine.push();
+  for (const f of mediaFiles(drive)) f.trashed = true;
+  const { unavailable } = await a.engine.fetchManifest();
+  assert.match(unavailable[first.latestSnapshotId], /Media deleted/);
+  assert.equal(unavailable[next.latestSnapshotId], undefined);
+  await assert.rejects(a.engine.pull(first.latestSnapshotId), /Media deleted/);
+  await a.engine.pull();
+});
+test("write permission revoked between inspection and upload is surfaced without hiding quota errors", async (t) => {
+  const rest = new DriveRestClient(async () => "test");
+  let reason = "insufficientFilePermissions";
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json(
+      { error: { message: reason, errors: [{ reason }] } },
+      { status: 403 },
+    ),
+  );
+  const write = () =>
+    rest.uploadFile({
+      folderId: "x",
+      fileName: "test",
+      mimeType: "application/zip",
+      content: "x",
+    });
+  await assert.rejects(write(), /sharer has not granted you write access/);
+  reason = "storageQuotaExceeded";
+  await assert.rejects(write(), /storageQuotaExceeded/);
+});
+test("personal recovery rechecks deletion and never replaces a linked destination", async (t) => {
+  const d = setup(t);
+  const a = device(),
+    b = device();
+  await a.engine.push();
+  const old = d.files.get(d.head.parents[0]);
+  await b.engine.selectFolder(old.id);
+  old.trashed = true;
+  await assert.rejects(
+    b.engine.replaceMissingPersonalFolder(),
+    /shared folder/,
+  );
+  await assert.rejects(a.engine.fetchManifest(), /backup folder was deleted/);
+  old.trashed = false;
+  await assert.rejects(
+    a.engine.replaceMissingPersonalFolder(),
+    ConcurrentWriteError,
+  );
+  old.trashed = true;
+  const fresh = await a.engine.replaceMissingPersonalFolder();
+  assert.equal(fresh.rev, 1);
+  assert.notEqual(old.id, d.head.parents[0]);
+  assert.equal(old.trashed, true);
+  assert.equal((await a.engine.sync()).rev, 1);
 });

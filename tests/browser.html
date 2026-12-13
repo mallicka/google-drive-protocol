@@ -50,9 +50,11 @@
         q = u.searchParams.get("q");
       if (q)
         return Response.json({
-          files: q.includes("mimeType")
-            ? [{ id: "f" }]
-            : records.filter((x) => x.name === "manifest.json"),
+          files: q.includes("application/zip")
+            ? records.filter((x) => x.mimeType === "application/zip")
+            : q.includes("mimeType")
+              ? [{ id: "f" }]
+              : records.filter((x) => x.name === "manifest.json"),
         });
       if (req.method === "POST") {
         const boundary = req.headers.get("Content-Type").split("boundary=")[1];

@@ -127,11 +127,14 @@ export type SyncStatus =
   | "conflict"
   | "error";
 export interface ConflictContext {
+  writeError?: string;
   localRev: number;
   remoteManifest: DriveManifest;
   downloadBoth(): Promise<{ local: Blob; remote: Blob }>;
 }
 export interface DriveSyncConfig<T> {
+  /** Optional, server-backed Drive authorization. */
+  session?: import("./backend.js").DriveSession;
   appName: string;
   clientId: string;
   adapter: StorageAdapter<T>;

@@ -13,8 +13,8 @@ description: Add user-owned Google Drive backups, cross-device sync, or version 
 6. Surface conflicts. Let users compare revisions, cancel, or download both ZIPs. Return `use-local` or `use-remote` only for a deliberate choice. On a concurrent write, reload history. Avoid automatic force pushes. Stop any `watch()` subscription on disconnect.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.4.0/drive-sync.min.js"
-  integrity="sha384-KPxb0WSXfreLcmaNyQTazTi1m3Mk7WDnQqUXA9iRM3kEEIR4W/EKmwf2PNxpznfi"
+<script src="https://drive-sync-protocol.vercel.app/v0.6.0/drive-sync.min.js"
+  integrity="sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ"
   crossorigin="anonymous"></script>
 ```
 
@@ -43,3 +43,5 @@ const engine = DriveSync.createDriveSync({
 ## Verify
 
 Use disposable data. Exercise first backup, duplicate skip, second-device pull, two divergent edits, cancelled conflict, historical restore, expired access, and corrupt ZIP rejection. Compare media bytes and untouched private keys. Distinguish simulated API tests from live user-authorized tests. Document the in-memory size limits and per-revision media retention, the lack of end-to-end encryption, and the possibility of concurrent writers.
+
+For persistent OAuth, use the [broker or Supabase instructions](OAUTH-BACKEND.md). Never bundle the Google secret, encryption key or Supabase service role. Keep the user’s app data separate from auth storage.

@@ -38,6 +38,15 @@ export class ConcurrentWriteError extends Error {
     this.name = "ConcurrentWriteError";
   }
 }
+export class FolderUnavailableError extends Error {}
+export class PersonalFolderMissingError extends FolderUnavailableError {}
+export class WriteAccessError extends Error {}
+export class SnapshotUnavailableError extends Error {}
+export const VIEWER_MESSAGE =
+  "Read-only folder. The sharer has not granted you write access. Ask them to make you an Editor in Google Drive.";
+export const MISSING_FOLDER =
+  "The backup folder was deleted, moved or is no longer accessible. Restore it from Drive Trash, check sharing or choose another folder. Your local data is unchanged.";
+class MissingItemError extends Error {}
 export class DriveRestClient {
   constructor(
     private getAccessToken: () => Promise<string>,
@@ -53,14 +62,25 @@ export class DriveRestClient {
     }
     if (res.status === 412) throw new ConcurrentWriteError();
     if (res.status === 404)
-      throw Error(
-        "Drive item not found (404). Check sharing, the selected account and whether this Google app has access to the item.",
+      throw new MissingItemError(
+        "Drive item not found (404). It may have been deleted or access may have changed. Refresh history and check sharing.",
       );
     if (!res.ok) {
-      const reason = await res
+      const error = await res
         .json()
-        .then((x) => x.error?.message)
+        .then((x) => x.error)
         .catch(() => null);
+      const reason = error?.message;
+      if (
+        res.status === 403 &&
+        init.method &&
+        [
+          "insufficientFilePermissions",
+          "cannotModifyInheritedTeamDrivePermission",
+          "teamDriveMembershipRequired",
+        ].includes(error?.errors?.[0]?.reason)
+      )
+        throw new WriteAccessError(VIEWER_MESSAGE);
       throw new Error(
         "Drive request failed (" +
           res.status +
@@ -69,6 +89,50 @@ export class DriveRestClient {
       );
     }
     return res;
+  }
+  /** Check retained IDs with paginated folder inventories. Never rewrite Drive during a read. */
+  async unavailableVersions(parent: string, history: SnapshotHistoryEntry[]) {
+    const issues: Record<string, string> = Object.create(null);
+    if (!history.length) return issues;
+    const archives = new Map<string, DriveFileMeta>();
+    for await (const file of this.list(
+      quote(parent) + " in parents and mimeType = 'application/zip'",
+    ))
+      archives.set(file.id, file);
+    const media = new Set<string>();
+    if (history.some((entry) => Object.keys(entry.blobs ?? {}).length)) {
+      const dir = await this.findSubfolder(parent, "blobs");
+      if (dir)
+        for await (const file of this.list(
+          quote(dir.id) +
+            " in parents and mimeType = 'application/octet-stream'",
+        ))
+          if (file.capabilities?.canDownload !== false) media.add(file.id);
+    }
+    for (const entry of history) {
+      const zip = archives.get(entry.fileId);
+      if (!zip)
+        issues[entry.fileId] = "Snapshot deleted, moved or inaccessible";
+      else if (zip.capabilities?.canDownload === false)
+        issues[entry.fileId] = "You cannot download this snapshot";
+      else if (
+        Object.values(entry.blobs ?? {}).some((blob) => !media.has(blob.fileId))
+      )
+        issues[entry.fileId] = "Media deleted, moved or inaccessible";
+    }
+    return issues;
+  }
+  async hasSnapshots(parent: string, pending: Set<string>) {
+    for await (const file of this.list(
+      quote(parent) + " in parents and mimeType = 'application/zip'",
+    ))
+      if (
+        !pending.has(file.id) &&
+        (file.appProperties?.driveSyncV1 ||
+          /^snapshot-.*-rev\d+\.zip$/.test(file.name))
+      )
+        return true;
+    return false;
   }
   private async *list(query: string) {
     const params = new URLSearchParams({
@@ -158,7 +222,12 @@ export class DriveRestClient {
   ensureSubfolder(parent: string, name: string) {
     return this.ensureAppFolder(name, parent);
   }
-  async ensureAppFolder(name: string, parent?: string): Promise<string> {
+  async ensureAppFolder(
+    name: string,
+    parent?: string,
+    expected?: string,
+    requireNew = false,
+  ): Promise<string> {
     const find = () =>
       parent
         ? this.findSubfolder(parent, name)
@@ -170,6 +239,14 @@ export class DriveRestClient {
               " and 'me' in owners",
           );
     const existing = await find();
+    if (existing && requireNew)
+      throw new ConcurrentWriteError(
+        "A personal folder is available again. Refresh to inspect it.",
+      );
+    if (expected && !existing)
+      throw new PersonalFolderMissingError(MISSING_FOLDER);
+    if (expected && existing?.id !== expected)
+      throw new FolderUnavailableError(MISSING_FOLDER);
     if (existing) return existing.id;
     const created = await (
       await this.request(API, {
@@ -195,10 +272,17 @@ export class DriveRestClient {
         API +
           path(id) +
           "?fields=name,mimeType,trashed,ownedByMe,capabilities(canAddChildren)",
-      )
+      ).catch((error) => {
+        if (error instanceof MissingItemError)
+          throw new FolderUnavailableError("Drive 404. " + MISSING_FOLDER);
+        throw error;
+      })
     ).json();
-    if (folder.trashed || folder.mimeType !== FOLDER)
-      throw new Error("Invalid Drive folder");
+    if (folder.trashed)
+      throw new FolderUnavailableError(
+        "The backup folder is in Drive Trash. Restore it there or choose another folder. Your local data is unchanged.",
+      );
+    if (folder.mimeType !== FOLDER) throw new Error("Invalid Drive folder");
     return {
       name: String(folder.name ?? id),
       owned: folder.ownedByMe === true,

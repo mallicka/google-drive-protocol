@@ -24,7 +24,7 @@ Local-first apps (`IndexedDB`, `OPFS`, `localStorage`) offer instant performance
 ## Installation
 
 ```bash
-npm install /path/to/drive-sync-protocol-0.4.0.tgz zod
+npm install /path/to/drive-sync-protocol-0.6.0.tgz zod
 ```
 
 Run `npm pack` in this repository to build the tarball. For the optional modal, use React 18 or newer. See the [HTML and React integration guide](README.md).

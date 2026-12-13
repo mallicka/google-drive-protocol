@@ -50,6 +50,12 @@ export class AuthRequiredError extends Error {
   }
 }
 export class GoogleBrowserAuth {
+  private refreshing?: Promise<string>;
+  private rejectedExpiry?: number;
+  unauthorized() {
+    this.rejectedExpiry = this.expires;
+    this.invalidate();
+  }
   private token = "";
   private expires = 0;
   private generation = 0;
@@ -57,12 +63,57 @@ export class GoogleBrowserAuth {
     private clientId: string,
     private scope = DRIVE_FILE_SCOPE,
     private email?: string,
+    private session?: import("./backend.js").DriveSession,
+    private expectedAccount?: string,
   ) {}
   isAuthenticated() {
-    return !!this.token && Date.now() < this.expires - 60000;
+    return (
+      !!this.token && (!!this.session || Date.now() < this.expires - 60000)
+    );
   }
-  async getToken(interactive = true): Promise<string> {
-    if (this.isAuthenticated()) return this.token;
+  async getToken(interactive = true, resume = false): Promise<string> {
+    if (this.token && Date.now() < this.expires - 60000) {
+      const generation = this.generation;
+      if (this.session?.validate) {
+        try {
+          await this.session.validate();
+        } catch {
+          this.invalidate();
+          throw new AuthRequiredError();
+        }
+        if (this.generation !== generation) throw new AuthRequiredError();
+      }
+      return this.token;
+    }
+    if (this.session) {
+      if (this.refreshing) return this.refreshing;
+      const generation = this.generation;
+      this.refreshing = this.session
+        .token(
+          this.scope,
+          interactive,
+          this.expectedAccount,
+          this.rejectedExpiry,
+        )
+        .then((value) => {
+          if (generation !== this.generation) throw new AuthRequiredError();
+          this.rejectedExpiry = undefined;
+          this.expires = value.expiresAt;
+          this.expectedAccount = value.accountId;
+          return (this.token = value.accessToken);
+        })
+        .catch((e) => {
+          if (e?.name === "AuthRequiredError") {
+            this.invalidate();
+            throw new AuthRequiredError();
+          }
+          throw e;
+        })
+        .finally(() => {
+          this.refreshing = undefined;
+        });
+      return this.refreshing;
+    }
     if (!interactive) throw new AuthRequiredError();
     if (!this.clientId.trim())
       throw new Error("A Google Web client ID is required");
@@ -93,8 +144,11 @@ export class GoogleBrowserAuth {
             reject(new Error("Google sign-in failed: " + e.type)),
         })
         .requestAccessToken({
-          prompt:
-            this.scope === DRIVE_FILE_SCOPE ? "select_account" : "consent",
+          prompt: resume
+            ? ""
+            : this.scope === DRIVE_FILE_SCOPE
+              ? "select_account"
+              : "consent",
         });
     });
   }
@@ -104,6 +158,8 @@ export class GoogleBrowserAuth {
     this.expires = 0;
   }
   signOut(revoke = false) {
+    this.expectedAccount = undefined;
+    this.rejectedExpiry = undefined;
     const token = this.token;
     this.invalidate();
     if (revoke && token) oauth()?.revoke(token, () => {});

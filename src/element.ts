@@ -14,7 +14,14 @@ import type {
   ConflictResolution,
   SnapshotHistoryEntry,
 } from "./types.js";
+import {
+  FolderUnavailableError,
+  PersonalFolderMissingError,
+  WriteAccessError,
+  SnapshotUnavailableError,
+} from "./drive-client.js";
 import { markup } from "./dialog.js";
+import { createBrokerAuth } from "./backend.js";
 import { AuthRequiredError, loadGoogleIdentity } from "./auth.js";
 
 const labels: Record<SyncStatus, string> = {
@@ -52,6 +59,8 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     folderId: string;
     folderName: string;
     canWrite: boolean;
+    writeError?: string;
+    unavailable: Record<string, string>;
   };
   private timer?: number;
   private due = 0;
@@ -65,6 +74,101 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       "__drive_sync__:target:" +
       JSON.stringify([this.engine.clientId, this.engine.appName])
     );
+  }
+  private connection() {
+    if (this.engine.fixedFolder) return;
+    const raw = this.saved(this.targetKey);
+    if (!raw) return;
+    if (/^[\w-]{1,256}$/.test(raw))
+      return {
+        id: raw,
+        access: "file" as const,
+        accountId: "",
+        name: "Shared folder",
+      };
+    try {
+      const { id, access, accountId, name } = JSON.parse(raw);
+      if (
+        typeof id !== "string" ||
+        !/^[\w-]{1,256}$/.test(id) ||
+        typeof accountId !== "string" ||
+        typeof name !== "string"
+      )
+        return;
+      if (
+        access !== "file" &&
+        (!this.engine.allowSharedDriveAccess ||
+          !accountId ||
+          (access !== "read" && access !== "write"))
+      )
+        return;
+      return {
+        id: id as string,
+        access: access as "file" | "read" | "write",
+        accountId: accountId as string,
+        name: name as string,
+      };
+    } catch {
+      return;
+    }
+  }
+  private rememberFolder(name: string) {
+    const id = this.engine.selectedFolderId;
+    this.save(
+      this.targetKey,
+      id
+        ? JSON.stringify({
+            id,
+            name,
+            access: this.engine.sharedAccess ?? "file",
+            accountId: this.engine.accountId ?? "",
+          })
+        : "",
+    );
+  }
+  private async resume(interactive = true) {
+    const saved = this.connection();
+    if (!saved) throw Error("Saved folder changed. Reopen Drive sync.");
+    this.forgetTarget();
+    if (saved.access === "file") {
+      await this.engine.connect(interactive);
+      if (saved.accountId && saved.accountId !== this.engine.accountId) {
+        this.engine.disconnect(false, true);
+        throw Error("Choose the same Google account used to save this folder.");
+      }
+      await this.chooseFolder(saved.id);
+    } else {
+      const remote = await this.engine.reconnectFolder(
+        saved.id,
+        saved.access,
+        saved.accountId,
+        interactive,
+      );
+      this.loaded(remote);
+    }
+    if (!interactive || !this.destination || this.headIssue()) return;
+    if (!this.engine.canAutoSync || !navigator.onLine) {
+      this.message(
+        "Connected. Finish editing or go online, then choose Sync now.",
+      );
+      return;
+    }
+    try {
+      this.manifest = await this.engine.syncScheduled(
+        this.destination.folderId,
+      );
+      this.resetSchedule();
+      this.message("Connected and synced version " + this.manifest.rev + ".");
+      this.emit("sync-complete", { action: "sync", manifest: this.manifest });
+    } catch (error) {
+      this.paused = "Paused. Review changes with Sync now.";
+      this.schedule();
+      throw error;
+    }
+  }
+  private headIssue() {
+    const id = this.manifest?.latestSnapshotId;
+    return id ? this.destination?.unavailable[id] : undefined;
   }
   private get scheduleKey() {
     return this.targetKey + ":" + this.destination?.folderId;
@@ -85,6 +189,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     }
   }
   private forgetTarget() {
+    this.get("replaceFolder").hidden = true;
     window.clearTimeout(this.timer);
     this.destination = undefined;
     this.manifest = undefined;
@@ -92,6 +197,16 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     this.paused = "";
   }
   private storageChanged = (event: StorageEvent) => {
+    if (
+      this.current?.persistent &&
+      (event.key === this.targetKey + ":session" || event.key === null) &&
+      !event.newValue
+    ) {
+      this.forgetTarget();
+      this.engine.disconnect(false, true);
+      this.render();
+      return;
+    }
     if (!this.destination || !this.auto.checked) return;
     if (event.key === this.targetKey || event.key === null) {
       this.paused =
@@ -120,7 +235,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       throw error;
     }
     (this.get("expanded") as HTMLDetailsElement).open = false;
-    this.save(this.targetKey, this.engine.selectedFolderId ?? "");
+    this.rememberFolder(remote.folderName);
     this.forgetTarget();
     this.loaded(remote);
     this.message("Folder selected. Local data is unchanged.");
@@ -129,12 +244,26 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     remote: Awaited<ReturnType<DriveSyncEngine<any>["fetchManifest"]>>,
   ) {
     const changed = this.destination?.folderId !== remote.folderId;
+    this.get("replaceFolder").hidden = true;
     this.destination = remote;
+    if (this.engine.persistent && this.engine.accountId) {
+      this.save(
+        this.targetKey + ":session",
+        JSON.stringify({
+          account: this.engine.accountId,
+          folder: this.engine.selectedFolderId ?? "",
+          access: this.engine.sharedAccess ?? "file",
+        }),
+      );
+    }
     this.manifest = remote.manifest;
     if (changed) {
       this.readSchedule();
       this.paused = "";
     }
+    if (this.headIssue()) this.paused = "Paused. Latest backup unavailable.";
+    else if (this.paused === "Paused. Latest backup unavailable.")
+      this.paused = "";
     this.schedule();
   }
   private readSchedule() {
@@ -278,10 +407,20 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       this.settings = false;
       this.render();
     };
+    this.get("resume").onclick = () => this.task(() => this.resume());
+    this.get("forget").onclick = () => {
+      this.save(this.targetKey, "");
+      if (this.engine.persistent) this.save(this.targetKey + ":session", "");
+      this.message(
+        "Saved connection removed from this browser. Your backups are unchanged.",
+      );
+      this.render();
+    };
     this.get("connect").onclick = () =>
       this.task(async () => {
+        this.forgetTarget();
         await this.engine.connect();
-        await this.refresh();
+        this.loaded(await this.engine.fetchManifest());
       });
     this.get("change").onclick = () => {
       const form = this.get("destination");
@@ -332,12 +471,38 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       this.resetSchedule();
     };
     this.get("disconnect").onclick = () => {
+      this.save(this.targetKey + ":session", "");
       this.forgetTarget();
-      this.engine.disconnect();
-      this.message("Disconnected. Your local data is unchanged.");
+      const pending = this.engine.disconnect();
+      const done = () =>
+        this.message("Disconnected. Your local data is unchanged.");
+      if (pending)
+        return this.task(async () => {
+          await pending;
+          done();
+        });
+      done();
       this.render();
     };
     this.get("refresh").onclick = () => this.task(() => this.refresh());
+    this.get("replaceFolder").onclick = () =>
+      this.task(async () => {
+        const choice = await this.ask(
+          "Start a new personal backup?",
+          "Restore the original folder from Drive Trash if possible. Continuing uploads this entire local library to a new folder with separate history and no previous sharing settings.",
+          [
+            ["Cancel", "abort"],
+            ["Create and back up", "use-local"],
+          ],
+        );
+        if (choice !== "use-local") return;
+        const manifest = await this.engine.replaceMissingPersonalFolder();
+        this.save(this.targetKey, "");
+        this.forgetTarget();
+        await this.refresh();
+        this.emit("sync-complete", { action: "backup", manifest });
+        this.message("New personal backup created.");
+      });
     for (const op of ["sync", "backup"]) {
       this.get(op).onclick = () =>
         this.task(async () => {
@@ -348,6 +513,36 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
             return decision;
           };
           const old = this.manifest?.rev;
+          if (
+            op === "backup" &&
+            this.headIssue() &&
+            this.manifest?.latestSnapshotId &&
+            this.destination
+          ) {
+            const decision = await this.ask(
+              "Make a replacement backup?",
+              "The latest Drive version is unavailable. This publishes all local data as a new version. Check that your local library is complete first.",
+              [
+                ["Cancel", "abort"],
+                ["Back up local data", "use-local"],
+              ],
+            );
+            if (decision !== "use-local") return;
+            this.manifest = await this.engine.repairLatest(
+              this.destination.folderId,
+              this.manifest.latestSnapshotId,
+            );
+            this.resetSchedule();
+            this.emit("sync-complete", {
+              action: "backup",
+              manifest: this.manifest,
+            });
+            await this.refresh();
+            this.message(
+              "Created replacement version " + this.manifest.rev + ".",
+            );
+            return;
+          }
           this.manifest =
             op === "sync"
               ? await this.engine.sync(choose)
@@ -377,7 +572,26 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     this.get("message").classList.toggle("error", error);
   }
   private error(error: unknown) {
-    if (error instanceof AuthRequiredError) this.forgetTarget();
+    if (error instanceof AuthRequiredError || !this.engine.isAuthenticated())
+      this.forgetTarget();
+    if (
+      error instanceof FolderUnavailableError &&
+      this.get("destination").hidden
+    ) {
+      this.forgetTarget();
+      this.get("destination").hidden = false;
+      this.folderInput.value =
+        this.engine.selectedFolderId ?? this.connection()?.id ?? "";
+    }
+    if (
+      error instanceof PersonalFolderMissingError &&
+      !this.engine.selectedFolderId
+    )
+      this.get("replaceFolder").hidden = false;
+    if (error instanceof WriteAccessError && this.destination) {
+      this.destination.canWrite = false;
+      this.destination.writeError = error.message;
+    }
     this.message(error instanceof Error ? error.message : String(error), true);
     this.emit("sync-error", error);
   }
@@ -389,12 +603,34 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       throw Error(
         "Set app-name and either storage-key or key-prefix, or supply an engine.",
       );
+    const clientId = this.getAttribute("client-id") ?? "";
+    const endpoint = this.getAttribute("broker-url");
+    const projectId = this.getAttribute("supabase-project");
+    const url = this.getAttribute("supabase-url");
+    const sb = (
+      globalThis as typeof globalThis & {
+        DriveSyncSupabase?: typeof import("./supabase.js");
+      }
+    ).DriveSyncSupabase;
+    if ((projectId || url) && (!sb || endpoint))
+      throw Error("Load the Supabase extension and select only one backend.");
     const common = {
+      session: endpoint
+        ? createBrokerAuth({ clientId, endpoint })
+        : projectId || url
+          ? sb!.createSupabaseAuth({
+              projectId: projectId ?? undefined,
+              url: url ?? undefined,
+              clientId,
+              publishableKey: this.getAttribute("supabase-key") ?? "",
+              anonymous: this.hasAttribute("supabase-anonymous"),
+            })
+          : undefined,
       appName,
       allowSharedDriveAccess: this.hasAttribute("allow-shared-drive-access"),
       pickerApiKey: this.getAttribute("picker-api-key") || undefined,
       pickerAppId: this.getAttribute("picker-app-id") || undefined,
-      clientId: this.getAttribute("client-id") ?? "",
+      clientId,
       maxBackups: Number(this.getAttribute("max-backups") ?? 10),
     };
     if (key)
@@ -444,6 +680,20 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     }
     this.listen();
     this.schedule();
+    if (
+      this.hasAttribute("broker-url") ||
+      this.hasAttribute("supabase-project") ||
+      this.hasAttribute("supabase-url")
+    ) {
+      queueMicrotask(() => {
+        if (this.isConnected && !this.current)
+          try {
+            void this.engine;
+          } catch (e) {
+            this.emit("sync-error", e);
+          }
+      });
+    }
   }
   private listen() {
     this.unsubscribe?.();
@@ -451,6 +701,47 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       this.indicate(status);
       this.emit("sync-status", status);
     });
+    const engine = this.current;
+    if (engine?.persistent)
+      queueMicrotask(() => {
+        if (
+          !this.isConnected ||
+          this.current !== engine ||
+          this.pending ||
+          engine.isAuthenticated()
+        )
+          return;
+        const raw = this.saved(this.targetKey + ":session");
+        if (!raw) return;
+        void this.task(async () => {
+          const { account, folder, access } = JSON.parse(raw);
+          if (
+            typeof account !== "string" ||
+            !account ||
+            typeof folder !== "string"
+          )
+            return;
+          if (engine.fixedFolder) {
+            if (engine.selectedFolderId !== folder) return;
+          } else if (folder) {
+            const saved = this.connection();
+            if (
+              saved &&
+              saved.accountId === account &&
+              saved.id === folder &&
+              saved.access === access
+            )
+              return this.resume(false);
+            return;
+          }
+          await engine.connect(false);
+          if (account !== engine.accountId) {
+            engine.disconnect(false, true);
+            throw Error("Drive account changed. Reconnect to continue.");
+          }
+          this.loaded(await engine.fetchManifest());
+        });
+      });
   }
   disconnectedCallback() {
     this.picker?.abort();
@@ -469,7 +760,11 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       this.storageKey = "__drive_sync__:client:" + engine.appName;
       this.get("app").textContent =
         this.getAttribute("app-name") || engine.appName;
-      if (!engine.usesExternalAuth && !engine.isAuthenticated()) {
+      if (
+        !engine.persistent &&
+        !engine.usesExternalAuth &&
+        !engine.isAuthenticated()
+      ) {
         let saved = "";
         try {
           saved = localStorage.getItem(this.storageKey) ?? "";
@@ -513,8 +808,14 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       !this.engine.fixedFolder &&
       !this.engine.sharedAccess
     ) {
-      const saved = this.saved(this.targetKey);
-      if (saved) {
+      const connection = this.connection();
+      if (
+        connection &&
+        connection.access === "file" &&
+        (!connection.accountId ||
+          connection.accountId === this.engine.accountId)
+      ) {
+        const saved = connection.id;
         this.get("destination").hidden = false;
         this.folderInput.value = saved;
         return this.chooseFolder(saved);
@@ -530,6 +831,14 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     try {
       await fn();
     } catch (e) {
+      if (e instanceof SnapshotUnavailableError && this.destination) {
+        try {
+          this.loaded(await this.engine.fetchManifest());
+        } catch (refreshError) {
+          this.error(refreshError);
+          return;
+        }
+      }
       this.error(e);
     } finally {
       this.pending = false;
@@ -554,9 +863,28 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     const signedIn = this.engine.isAuthenticated();
     this.indicate(this.engine.status);
     this.get("setup").hidden = !this.settings;
-    this.get("settings").hidden = this.engine.usesExternalAuth || this.settings;
+    this.get("settings").hidden =
+      this.engine.usesExternalAuth || this.engine.persistent || this.settings;
+    this.get("privacy").textContent = this.engine.persistent
+      ? "Refresh tokens stored on server"
+      : "Tokens stay in memory";
     this.get("cancel").hidden = !this.engine.clientId;
     this.get("signedout").hidden = signedIn || this.settings;
+    const saved = this.connection();
+    this.get("remembered").hidden = !saved;
+    this.get("connect").textContent = saved
+      ? "Connect separately with standard access"
+      : "Connect Google Drive";
+    if (saved) {
+      this.get("savedName").textContent = saved.name;
+      this.get("savedScope").textContent =
+        (saved.access === "read"
+          ? "Read access to all Drive files"
+          : saved.access === "write"
+            ? "Full access to all Drive files, including editing and deletion"
+            : "Standard app file access") +
+        " · Syncs this library immediately. Conflicts require review.";
+    }
     this.get("signedin").hidden = this.get("history").hidden =
       !signedIn || this.settings;
     this.get("disconnect").hidden = !signedIn;
@@ -591,19 +919,32 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       link.textContent = dest.folderName + " ↗";
     }
     for (const el of this.root.querySelectorAll("button,input")) {
-      if (el.id !== "close" && !el.closest("#options"))
+      if (
+        el.id !== "close" &&
+        !el.closest("#options") &&
+        !el.hasAttribute("data-missing")
+      )
         el.toggleAttribute("disabled", this.pending);
     }
+    const issue = this.headIssue();
+    this.get("warning").textContent = [
+      dest?.writeError,
+      issue
+        ? "Latest version unavailable. " +
+          issue +
+          ". Check Drive Trash or restore a working version below."
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    this.get("backup").textContent = issue ? "New backup" : "Back up";
+    if (issue) this.get("sync").toggleAttribute("disabled", true);
     if (!dest?.canWrite) this.get("backup").toggleAttribute("disabled", true);
     if (!dest) {
       this.auto.disabled = this.interval.disabled = true;
       this.get("sync").toggleAttribute("disabled", true);
-      this.get("refresh").toggleAttribute(
-        "disabled",
-        !this.engine.fixedFolder || this.pending,
-      );
     }
-    if (!this.manifest?.history.length)
+    if (issue || !this.manifest?.history.length)
       this.get("restore").toggleAttribute("disabled", true);
   }
   private historyList() {
@@ -647,7 +988,14 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
       const action = document.createElement("button");
       action.textContent = "Restore";
       action.setAttribute("aria-label", "Restore version " + entry.rev);
-      action.onclick = () => this.restore(entry);
+      const problem = this.destination?.unavailable[entry.fileId];
+      if (problem) {
+        note.className = "missing";
+        note.textContent += " · " + problem;
+        action.textContent = "Unavailable";
+        action.dataset.missing = "true";
+        action.disabled = true;
+      } else action.onclick = () => this.restore(entry);
       item.append(meta, action);
       list.append(item);
     });
@@ -679,6 +1027,10 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
     });
   }
   private conflict(c: ConflictContext) {
+    if (this.destination) {
+      this.destination.canWrite = !c.writeError;
+      this.destination.writeError = c.writeError;
+    }
     const choices: [string, ConflictResolution][] = [["Cancel", "abort"]];
     if (this.destination?.canWrite) choices.push(["Keep local", "use-local"]);
     if (c.remoteManifest.rev)
@@ -694,7 +1046,7 @@ export class DriveSyncElement extends (globalThis.HTMLElement ??
         c.remoteManifest.rev +
         (this.destination?.canWrite
           ? ". Keeping local publishes everything to this folder."
-          : ". This folder is read only.") +
+          : ". " + c.writeError) +
         " Using Drive replaces local data.",
       choices,
     );

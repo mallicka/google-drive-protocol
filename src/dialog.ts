@@ -38,6 +38,9 @@ label{font-weight:600;color:var(--ink)}
 .actions{margin-top:16px;flex-wrap:wrap;gap:8px}
 .actions button{flex:auto}
 #history{margin-top:22px}
+#remembered{margin-top:16px;display:grid;gap:8px}
+#warning:not(:empty){margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff5e8;color:#804710}
+.missing{color:#93451f}
 .destination{margin-top:16px;border-block:1px solid var(--line);padding:12px 0;display:grid;gap:10px}
 .destination .row{gap:8px}
 .destination a{font-weight:600;overflow-wrap:anywhere}
@@ -78,6 +81,9 @@ a{color:var(--accent);font-size:13px}
 <div class="actions"><button id="save">Save client ID</button><button type="button" id="cancel">Cancel</button></div>
 </form>
 <div id="signedout">
+<div id="remembered" hidden><strong id="savedName"></strong><small id="savedScope"></small>
+<button id="resume" class="primary">Reconnect and sync</button>
+<button id="forget" class="link">Forget saved connection</button></div>
 <p style="margin-top:16px">Keep a copy in your own Drive. Connecting checks for existing backups before you choose what to sync.</p>
 <button class="primary" id="connect">Connect Google Drive</button>
 </div>
@@ -91,6 +97,7 @@ a{color:var(--accent);font-size:13px}
 <input id="folderId" required autocomplete="off" placeholder="https://drive.google.com/drive/folders/…">
 <small>Use a trusted folder with an existing backup. Switching loads history only. Sync uses the same local data.</small>
 <div class="actions"><button class="primary">Open folder</button><button id="personal" type="button">Use My Drive</button></div>
+<button id="replaceFolder" type="button" class="link" hidden>Create a new personal backup folder</button>
 <details id="expanded" hidden>
 <summary>Shared folder missing? Request more access</summary>
 <small>First check the account above can open this folder in Drive. Google’s extra permissions cover <strong>all files in Drive</strong>. The app uses this session for the linked backup only.</small>
@@ -102,6 +109,7 @@ a{color:var(--accent);font-size:13px}
 <small id="autoNote" role="status"></small></div>
 </div>
 <div class="actions"><button class="primary" id="sync">Sync now</button><button id="backup">Back up</button><button id="restore">Restore</button></div>
+<p id="warning" role="status"></p>
 </div>
 <p id="message" aria-live="polite"></p>
 <div id="choice" hidden><h3 id="question"></h3><p id="detail"></p><div class="actions" id="options"></div></div>

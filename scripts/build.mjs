@@ -1,5 +1,11 @@
 import { build } from "esbuild";
-import { readFileSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
+import {
+  readFileSync,
+  writeFileSync,
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
 const options = {
@@ -32,15 +38,60 @@ await build({
   globalName: "DriveSync",
   outfile: "dist/drive-sync.min.js",
 });
-const licenses = ["fflate", "zod"]
-  .map((n) => n + "\n" + readFileSync("node_modules/" + n + "/LICENSE", "utf8"))
+const supabase = {
+  ...options,
+  entryPoints: ["src/supabase.ts"],
+  banner: {
+    js: "/*! Optional Supabase client | see THIRD_PARTY_LICENSES.txt */",
+  },
+};
+await build({ ...supabase, format: "esm", outfile: "dist/supabase.js" });
+await build({
+  ...supabase,
+  format: "iife",
+  globalName: "DriveSyncSupabase",
+  outfile: "dist/drive-sync-supabase.min.js",
+});
+const licenses = [
+  "fflate",
+  "zod",
+  ...[
+    "supabase-js",
+    "functions-js",
+    "auth-js",
+    "postgrest-js",
+    "storage-js",
+    "realtime-js",
+    "phoenix",
+  ].map((n) => "@supabase/" + n),
+  "iceberg-js",
+  "tslib",
+]
+  .map((n) => {
+    const dir = "node_modules/" + n;
+    return (
+      n +
+      "\n" +
+      readFileSync(
+        dir + "/" + readdirSync(dir).find((f) => /^LICENSE(\.|$)/i.test(f)),
+        "utf8",
+      )
+    );
+  })
   .join("\n\n");
-writeFileSync("THIRD_PARTY_LICENSES.txt", licenses);
+writeFileSync(
+  "THIRD_PARTY_LICENSES.txt",
+  licenses.replace(/\r\n/g, "\n").trimEnd() + "\n",
+);
 const dir = "cdn/public/v" + version;
 mkdirSync(dir, { recursive: true });
 for (const file of ["LICENSE", "THIRD_PARTY_LICENSES.txt"])
   copyFileSync(file, dir + "/" + file);
 copyFileSync("dist/drive-sync.min.js", dir + "/drive-sync.min.js");
+copyFileSync(
+  "dist/drive-sync-supabase.min.js",
+  dir + "/drive-sync-supabase.min.js",
+);
 writeFileSync("cdn/.vercelignore", ".env*\n.gitignore\n");
 writeFileSync(
   "cdn/vercel.json",

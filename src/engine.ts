@@ -1,5 +1,6 @@
 import {
   GoogleBrowserAuth,
+  DRIVE_FILE_SCOPE,
   DRIVE_READ_SCOPE,
   DRIVE_WRITE_SCOPE,
 } from "./auth.js";
@@ -7,6 +8,11 @@ import {
   DriveRestClient,
   ConcurrentWriteError,
   parseDriveFolderId,
+  FolderUnavailableError,
+  PersonalFolderMissingError,
+  WriteAccessError,
+  VIEWER_MESSAGE,
+  SnapshotUnavailableError,
   MAX_MANIFEST,
 } from "./drive-client.js";
 import { run } from "./jobs.js";
@@ -23,12 +29,16 @@ interface Remote {
   folderId: string;
   folderName: string;
   canWrite: boolean;
+  writeError?: string;
+  unavailable: Record<string, string>;
   manifestFileId: string | null;
   manifest: DriveManifest;
   etag: string | null;
   manifestHash?: string;
 }
 interface Base {
+  personalId?: string;
+  accountId?: string;
   historical?: boolean;
   rev: number;
   checksum: string;
@@ -63,8 +73,26 @@ export class DriveSyncEngine<T> {
   private get drive() {
     return this.grant?.client ?? this.primary;
   }
+  get accountId() {
+    return this.account?.id;
+  }
   get accountEmail() {
     return this.account?.email;
+  }
+  // A restored Drive-wide session never becomes the token for personal storage.
+  private async ensurePrimary() {
+    if (this.usesExternalAuth || this.auth.isAuthenticated()) return;
+    if (!this.grant || !this.account)
+      throw Error("Reconnect Google Drive first.");
+    const id = this.account.id;
+    await this.auth.getToken(true);
+    try {
+      if ((await this.primary.account()).id !== id)
+        throw Error("Choose the same Google account used to connect.");
+    } catch (e) {
+      this.auth.invalidate();
+      throw e;
+    }
   }
   get hasPicker() {
     return !this.fixedFolder && !!this.config.pickerApiKey;
@@ -74,6 +102,7 @@ export class DriveSyncEngine<T> {
     return this.exclusive(async () => {
       if (!this.hasPicker) throw Error("Google Picker is not configured.");
       this.statusTo("checking");
+      await this.ensurePrimary();
       const token = this.config.getAccessToken
         ? await this.config.getAccessToken()
         : await this.auth.getToken(false);
@@ -101,9 +130,11 @@ export class DriveSyncEngine<T> {
     this.grant = undefined;
   }
   private folderName: string;
+  private pendingArchives = new Set<string>();
   // Keep one sync baseline for the same local dataset, across target changes.
   // Returning to an old target must never silently push another folder's data.
   private linkedId?: string;
+  private personalId?: string;
   private limit: number;
   private metaKey: string;
   private id: string;
@@ -114,6 +145,11 @@ export class DriveSyncEngine<T> {
   private state: SyncStatus = "idle";
   constructor(private config: DriveSyncConfig<T>) {
     this.config = { ...config };
+    if (
+      config.session &&
+      (config.getAccessToken || config.session.clientId !== config.clientId)
+    )
+      throw Error("Use one auth provider with the same Google client ID.");
     this.limit = config.maxBackups ?? 10;
     if (
       !Number.isSafeInteger(this.limit) ||
@@ -139,11 +175,16 @@ export class DriveSyncEngine<T> {
         config.folderId ?? this.folderName,
       ]);
     this.id = config.deviceId ?? crypto.randomUUID();
-    this.auth = new GoogleBrowserAuth(config.clientId);
+    this.auth = new GoogleBrowserAuth(
+      config.clientId,
+      DRIVE_FILE_SCOPE,
+      undefined,
+      config.session,
+    );
     this.primary = new DriveRestClient(
       config.getAccessToken ?? (() => this.auth.getToken(false)),
       () => {
-        this.auth.invalidate();
+        this.auth.unauthorized();
         this.clearGrant();
         this.externalConnected = false;
       },
@@ -174,21 +215,23 @@ export class DriveSyncEngine<T> {
   get usesExternalAuth() {
     return !!this.config.getAccessToken;
   }
+  get persistent() {
+    return !!this.config.session;
+  }
   isAuthenticated() {
     return this.usesExternalAuth
       ? this.externalConnected
-      : this.auth.isAuthenticated() &&
-          (!this.grant || this.grant.auth.isAuthenticated());
+      : (this.grant?.auth ?? this.auth).isAuthenticated();
   }
   setClientId(clientId: string) {
     if (this.busy)
       throw new Error("Wait for sync to finish before switching clients");
-    if (this.usesExternalAuth)
+    if (this.usesExternalAuth || this.persistent)
       throw new Error("Client managed by the host app");
     this.auth.signOut();
     this.clearGrant();
     this.account = undefined;
-    this.linkedId = undefined;
+    this.linkedId = this.personalId = undefined;
     this.config.clientId = clientId.trim();
     this.auth = new GoogleBrowserAuth(this.config.clientId);
     this.metaKey =
@@ -234,6 +277,8 @@ export class DriveSyncEngine<T> {
     const { adapter } = this.config;
     const value = JSON.stringify({
       historical,
+      personalId: this.personalId,
+      accountId: this.accountId,
       folderId,
       fileId: entry.fileId,
       rev: entry.rev,
@@ -263,7 +308,7 @@ export class DriveSyncEngine<T> {
       this.busy = false;
     }
   }
-  async connect() {
+  async connect(interactive = true) {
     await this.exclusive(async () => {
       this.statusTo("authenticating");
       if (this.config.getAccessToken) {
@@ -271,19 +316,26 @@ export class DriveSyncEngine<T> {
         this.externalConnected = true;
       } else {
         this.clearGrant();
+        this.linkedId = this.personalId = undefined;
         this.account = undefined;
-        await this.auth.getToken(true);
+        await this.auth.getToken(interactive);
         // Identity is optional for ordinary file access, mandatory for a second grant.
-        this.account = await this.primary.account().catch(() => undefined);
+        this.account = this.persistent
+          ? await this.primary.account()
+          : await this.primary.account().catch(() => undefined);
       }
     }, false);
   }
-  disconnect(revoke = false) {
+  disconnect(revoke = false, localOnly = false) {
+    if (revoke && this.grant && !this.auth.isAuthenticated())
+      this.grant.auth.signOut(true);
     this.clearGrant();
     this.account = undefined;
+    this.linkedId = this.personalId = undefined;
     this.externalConnected = false;
-    this.auth.signOut(revoke);
+    this.auth.signOut(revoke && !this.persistent);
     this.statusTo("idle");
+    if (!localOnly) return this.config.session?.disconnect(revoke);
   }
   private async read(
     folderId: string,
@@ -294,14 +346,15 @@ export class DriveSyncEngine<T> {
     const folderName = info?.name ?? this.folderName;
     const file = await client.findFileInFolder(folderId, "manifest.json");
     if (!file && info && (!info.owned || !this.fixedFolder))
-      throw Error(
-        "No accessible manifest.json. Ask the owner to back up first and check that this Google app can open the shared files.",
+      throw new FolderUnavailableError(
+        "No accessible manifest.json. Check Drive Trash, restore the original manifest or ask the owner to check sharing. Your local data is unchanged.",
       );
     if (!file)
       return {
         folderId,
         folderName,
         canWrite: info?.canAdd ?? true,
+        unavailable: {},
         manifestFileId: null,
         etag: null,
         manifest: {
@@ -324,6 +377,7 @@ export class DriveSyncEngine<T> {
     return {
       folderId,
       folderName,
+      unavailable: {},
       canWrite: info
         ? info.canAdd && file.capabilities?.canModifyContent === true
         : file.capabilities?.canModifyContent !== false,
@@ -341,26 +395,45 @@ export class DriveSyncEngine<T> {
     grant: typeof this.grant | null = this.grant,
   ) {
     const client = grant?.client ?? this.primary;
-    if (!id)
-      return this.read(
-        await this.primary.ensureAppFolder(this.folderName),
+    const base = await this.getBase();
+    const prior =
+      base && base.accountId === this.accountId ? base.personalId : undefined;
+    const expected = this.personalId ?? prior;
+    const folderId =
+      id ??
+      (await this.primary.ensureAppFolder(
+        this.folderName,
         undefined,
-        this.primary,
+        expected,
+      ));
+    const info = id ? await client.folderInfo(id) : undefined;
+    const remote = await this.read(folderId, info, client);
+    if (
+      !remote.manifestFileId &&
+      (base?.folderId === folderId ||
+        (!id && expected) ||
+        (await client.hasSnapshots(folderId, this.pendingArchives)))
+    )
+      throw new FolderUnavailableError(
+        "The backup manifest was deleted or access changed. Restore manifest.json from Drive Trash and refresh. Local data is unchanged.",
       );
-    const info = await client.folderInfo(id);
-    const remote = await this.read(id, info, client);
-    if (grant?.access === "read") remote.canWrite = false;
-    const head = remote.manifest.history[0];
-    if (head) {
-      await client.checkSnapshot(id, head.fileId);
-      if (
-        Object.keys(head.blobs ?? {}).length &&
-        !(await client.findSubfolder(id, "blobs"))
-      )
-        throw Error(
-          "The shared media folder is missing or unavailable to this app.",
-        );
-    }
+    if (!id && remote.manifestFileId) this.personalId = folderId;
+    remote.unavailable = await client.unavailableVersions(
+      folderId,
+      remote.manifest.history,
+    );
+    if (grant?.access === "read") {
+      remote.canWrite = false;
+      remote.writeError =
+        "Read-only Google connection. To upload, reconnect with full Drive access and make sure you have Editor access to this folder.";
+      if (info && !info.owned && !info.canAdd)
+        remote.writeError =
+          VIEWER_MESSAGE + " You also chose read-only Google access.";
+    } else if (!remote.canWrite)
+      remote.writeError =
+        info && !info.owned
+          ? VIEWER_MESSAGE
+          : "Read-only folder. Check your Drive write permission for this folder and its manifest.";
     return remote;
   }
   /** Select an existing AppSync library. Omit the argument to return to My Drive. */
@@ -368,6 +441,7 @@ export class DriveSyncEngine<T> {
     return this.exclusive(async () => {
       if (this.fixedFolder) throw Error("This app manages the sync folder.");
       const id = input === undefined ? undefined : parseDriveFolderId(input);
+      if (this.grant) await this.ensurePrimary();
       const remote = await this.loadTarget(id, null);
       this.clearGrant();
       this.linkedId = id;
@@ -376,32 +450,55 @@ export class DriveSyncEngine<T> {
   }
   /** Explicit user gesture only. A Drive-wide token is isolated from personal sync. */
   authorizeFolder(input: string, access: "read" | "write") {
+    return this.requestGrant(input, access);
+  }
+  /** Reacquire only the saved scope, after a labeled user gesture. */
+  reconnectFolder(
+    input: string,
+    access: "read" | "write",
+    accountId: string,
+    interactive = true,
+  ) {
+    if (!accountId || this.isAuthenticated())
+      throw Error("Disconnect before reconnecting a saved Drive session.");
+    return this.requestGrant(input, access, accountId, interactive);
+  }
+  private requestGrant(
+    input: string,
+    access: "read" | "write",
+    resumeId?: string,
+    interactive = true,
+  ) {
     return this.exclusive(async () => {
       const id = parseDriveFolderId(input);
       if (!this.allowSharedDriveAccess || !["read", "write"].includes(access))
         throw Error("Expanded access is disabled for this app.");
-      if (!this.account || !this.auth.isAuthenticated())
+      if (!resumeId && (!this.account || !this.isAuthenticated()))
         throw Error("Reconnect Google Drive to verify your account first.");
       this.statusTo("authenticating");
       const account = this.account;
       const auth = new GoogleBrowserAuth(
         this.clientId,
         access === "read" ? DRIVE_READ_SCOPE : DRIVE_WRITE_SCOPE,
-        account.email,
+        account?.email,
+        this.config.session,
+        resumeId ?? account?.id,
       );
       const client = new DriveRestClient(
         () => auth.getToken(false),
-        () => auth.invalidate(),
+        () => auth.unauthorized(),
       );
       try {
-        await auth.getToken(true);
-        if ((await client.account()).id !== account.id)
+        await auth.getToken(interactive, !!resumeId);
+        const verified = await client.account();
+        if (verified.id !== (resumeId ?? account?.id))
           throw Error("Choose the same Google account used to connect.");
         const grant = { auth, client, access };
         const remote = await this.loadTarget(id, grant);
-        if (account !== this.account || !this.auth.isAuthenticated())
+        if (account !== this.account || (!resumeId && !this.isAuthenticated()))
           throw Error("Connection changed. Please reconnect.");
         this.clearGrant();
+        this.account = verified;
         this.grant = grant;
         this.linkedId = id;
         return remote;
@@ -454,7 +551,19 @@ export class DriveSyncEngine<T> {
       ).bytes,
     );
   }
-  private async download(entry: SnapshotHistoryEntry, local?: Packed) {
+  private async download(
+    remote: Remote,
+    entry: SnapshotHistoryEntry,
+    local?: Packed,
+  ) {
+    if (remote.unavailable[entry.fileId])
+      throw new SnapshotUnavailableError(
+        "Version " +
+          entry.rev +
+          " is unavailable. " +
+          remote.unavailable[entry.fileId] +
+          ". Restore files from Drive Trash or choose another version.",
+      );
     if (this.selectedFolderId) {
       await this.drive.checkSnapshot(this.selectedFolderId, entry.fileId);
       await this.drive.checkMedia(
@@ -489,9 +598,10 @@ export class DriveSyncEngine<T> {
     return { bytes, payload: { ...snapshot, data } };
   }
   async downloadSnapshot(fileId?: string) {
-    const { manifest } = await this.fetchManifest();
+    const remote = await this.fetchManifest();
+    const { manifest } = remote;
     const entry = this.entry(manifest, fileId);
-    const { bytes, payload } = await this.download(entry);
+    const { bytes, payload } = await this.download(remote, entry);
     if (!entry.blobs || !Object.keys(entry.blobs).length) return zipBlob(bytes);
     return zipBlob((await run({ pack: payload }, this.config.useWorker)).bytes);
   }
@@ -509,7 +619,7 @@ export class DriveSyncEngine<T> {
     validate = true,
   ) {
     this.statusTo("downloading");
-    const { payload } = await this.download(entry, before);
+    const { payload } = await this.download(remote, entry, before);
     await this.check(remote);
     // A slow download must not overwrite an edit made since it began.
     const normalized = await run(
@@ -544,10 +654,7 @@ export class DriveSyncEngine<T> {
     });
   }
   private async commit(remote: Remote, local: Packed) {
-    if (!remote.canWrite)
-      throw Error(
-        "Read-only folder. Restore a version or request editor access.",
-      );
+    if (!remote.canWrite) throw new WriteAccessError(remote.writeError);
     this.statusTo("uploading");
     const { manifest, folderId, manifestFileId } = remote;
     const rev = manifest.rev + 1,
@@ -564,6 +671,7 @@ export class DriveSyncEngine<T> {
       content: local.bytes,
       snapshotHash: local.checksum,
     });
+    if (!manifestFileId) this.pendingArchives.add(uploaded.id);
     if (uploaded.sha256Checksum && uploaded.sha256Checksum !== local.checksum)
       throw new Error("Uploaded snapshot checksum mismatch");
     const head = {
@@ -599,11 +707,13 @@ export class DriveSyncEngine<T> {
       etag,
     });
     const result = await this.read(folderId);
+    this.pendingArchives.clear();
     if (
       result.manifestFileId !== saved.id ||
       JSON.stringify(result.manifest) !== JSON.stringify(next)
     )
       throw new ConcurrentWriteError();
+    if (!this.selectedFolderId) this.personalId = folderId;
     await this.remember(folderId, head, local.checksum);
     for (const old of history.slice(this.limit)) {
       try {
@@ -637,6 +747,7 @@ export class DriveSyncEngine<T> {
     force: boolean,
     dialog?: DriveSyncConfig<T>["onConflict"],
     scheduledFolder?: string,
+    repair?: { folderId: string; fileId: string },
   ) {
     return this.exclusive(async () => {
       this.statusTo("checking");
@@ -648,8 +759,27 @@ export class DriveSyncEngine<T> {
           "Drive folder changed. Check the destination before syncing.",
         );
       const head = manifest.history[0];
+      if (
+        repair &&
+        (folderId !== repair.folderId ||
+          head?.fileId !== repair.fileId ||
+          !remote.unavailable[head.fileId])
+      )
+        throw new ConcurrentWriteError(
+          "Drive changed. Refresh history before replacing the missing backup.",
+        );
+      if (!auto && !remote.canWrite)
+        throw new WriteAccessError(remote.writeError);
+      if (!force && head && remote.unavailable[head.fileId])
+        throw new SnapshotUnavailableError(
+          "Latest version unavailable. " +
+            remote.unavailable[head.fileId] +
+            ". Restore it in Drive Trash, choose an older version or make a new backup.",
+        );
       const local = await this.pack();
-      const sameFolder = base?.folderId === folderId;
+      const sameFolder =
+        base?.folderId === folderId &&
+        (!base.accountId || base.accountId === this.accountId);
       const sameHead =
         sameFolder &&
         base.rev === manifest.rev &&
@@ -673,6 +803,7 @@ export class DriveSyncEngine<T> {
           manifest.rev > base.rev;
         if (!clean) this.statusTo("conflict");
         const context: ConflictContext = {
+          writeError: remote.writeError,
           localRev: base?.rev ?? 0,
           remoteManifest: structuredClone(manifest),
           downloadBoth: async () => ({
@@ -709,6 +840,39 @@ export class DriveSyncEngine<T> {
   }
   push(force = false, dialog?: DriveSyncConfig<T>["onConflict"]) {
     return this.reconcile(false, force, dialog);
+  }
+  /** Confirmed replacement only if the same head is still unavailable. */
+  repairLatest(folderId: string, fileId: string) {
+    return this.reconcile(false, true, undefined, undefined, {
+      folderId,
+      fileId,
+    });
+  }
+  /** User-confirmed recovery. Never creates a replacement for a linked folder. */
+  replaceMissingPersonalFolder() {
+    return this.exclusive(async () => {
+      if (this.selectedFolderId || this.grant)
+        throw Error("Cannot replace a shared folder.");
+      this.statusTo("checking");
+      try {
+        await this.fetchManifest();
+        throw new ConcurrentWriteError(
+          "The folder is available again. Refresh history.",
+        );
+      } catch (error) {
+        if (!(error instanceof PersonalFolderMissingError)) throw error;
+      }
+      const local = await this.pack();
+      const id = await this.primary.ensureAppFolder(
+        this.folderName,
+        undefined,
+        undefined,
+        true,
+      );
+      const remote = await this.read(id);
+      if (remote.manifestFileId) throw new ConcurrentWriteError();
+      return this.commit(remote, local);
+    });
   }
   sync(dialog?: DriveSyncConfig<T>["onConflict"]) {
     return this.reconcile(true, false, dialog);

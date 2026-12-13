@@ -15,11 +15,14 @@
   const original = window.fetch;
   const records = new Map();
   let sequence = 0;
+  const prompts = [];
+  let accountId = "member";
   const fakeGoogle = {
     accounts: {
       oauth2: {
         initTokenClient: (opts) => ({
-          requestAccessToken() {
+          requestAccessToken({ prompt }) {
+            prompts.push({ prompt, scope: opts.scope });
             opts.callback({ access_token: "disposable", expires_in: 3600 });
           },
         }),
@@ -31,17 +34,19 @@
     const u = new URL(url);
     if (u.pathname.endsWith("/about"))
       return Response.json({
-        user: { permissionId: "member", emailAddress: "member@example.com" },
+        user: { permissionId: accountId, emailAddress: "member@example.com" },
       });
     const q = u.searchParams.get("q");
     const id = u.pathname.split("/").pop();
     if (q) {
       const list = Array.from(records.values());
-      const files = q.includes("application/octet-stream")
-        ? list.filter((x) => x.mimeType === "application/octet-stream")
-        : q.includes("mimeType")
-          ? [{ id: q.includes("'blobs'") ? "media" : "root" }]
-          : list.filter((f) => f.name === "manifest.json");
+      const files = q.includes("application/zip")
+        ? list.filter((x) => x.mimeType === "application/zip")
+        : q.includes("application/octet-stream")
+          ? list.filter((x) => x.mimeType === "application/octet-stream")
+          : q.includes("mimeType")
+            ? [{ id: q.includes("'blobs'") ? "media" : "root" }]
+            : list.filter((f) => f.name === "manifest.json");
       return Response.json({ files });
     }
     if (id === "shared")
@@ -78,8 +83,9 @@
     }
     return new Response(records.get(id).content);
   };
-  const add = () => {
+  const add = (grants = false) => {
     const d = document.createElement("drive-sync");
+    if (grants) d.setAttribute("allow-shared-drive-access", "");
     d.setAttribute("app-name", key);
     d.setAttribute("storage-key", key);
     d.setAttribute("picker-api-key", "browser-test");
@@ -293,6 +299,9 @@
       check(
         part("access").textContent.includes("Read only") &&
           part("backup").disabled &&
+          part("warning").textContent.includes(
+            "sharer has not granted you write access",
+          ) &&
           !timer,
         "viewer mode and separate folder settings",
       );
@@ -316,8 +325,144 @@
     }
     click("disconnect");
     check(!widget.engine.isAuthenticated(), "disconnect clears the session");
+    widget.remove();
+    widget = add(true);
+    click("open");
+    click("connect");
+    await wait(() => !part("signedin").hidden && !part("sync").disabled);
+    for (const level of ["read", "write"]) {
+      click("change");
+      part("folderId").value = "shared";
+      click(level + "Grant");
+      await wait(() => !part("sync").disabled);
+      check(
+        widget.engine.sharedAccess === level,
+        "authorized " + level + " grant",
+      );
+      widget.remove();
+      widget = add(true);
+      click("open");
+      check(
+        !part("remembered").hidden && part("savedName").textContent === "Team",
+        "saved folder survives reload",
+      );
+      accountId = "wrong";
+      click("resume");
+      await wait(() => !part("resume").disabled);
+      check(
+        !widget.engine.isAuthenticated() &&
+          part("message").textContent.includes("same Google account"),
+        "mismatched account cannot reconnect",
+      );
+      accountId = "member";
+      const count = prompts.length;
+      click("resume");
+      await wait(() => !part("resume").disabled);
+      check(
+        prompts.length === count + 1 &&
+          prompts
+            .at(-1)
+            .scope.endsWith(level === "read" ? "/drive.readonly" : "/drive") &&
+          prompts.at(-1).prompt === "" &&
+          widget.engine.selectedFolderId === "shared" &&
+          part("message").textContent.includes("synced version") &&
+          records.size === 4,
+        "one gesture reconnects with saved " +
+          level +
+          " permission and skips redundant upload",
+      );
+    }
+    const latest = [...records.values()]
+      .filter((f) => f.mimeType === "application/zip")
+      .at(-1);
+    records.delete(latest.id);
+    click("refresh");
+    await wait(() => !part("refresh").disabled);
+    check(
+      part("list").firstChild.querySelector("button").disabled &&
+        !part("list").lastChild.querySelector("button").disabled &&
+        part("restore").disabled &&
+        part("sync").disabled,
+      "deleted head keeps older restores available",
+    );
+    records.set(latest.id, latest);
+    click("refresh");
+    await wait(() => !part("refresh").disabled);
+    check(
+      !part("restore").disabled && !part("sync").disabled,
+      "restoring from Trash makes history available again",
+    );
+    click("disconnect");
+    click("forget");
+    check(part("remembered").hidden, "forget removes saved preference");
     click("close");
     check(!part("dialog").open, "close dialog");
+    widget.remove();
+    const sessionCalls = [];
+    const mountPersistent = () => {
+      const el = document.createElement("drive-sync");
+      el.engine = DriveSync.createDriveSync({
+        appName: key,
+        clientId: webId,
+        allowSharedDriveAccess: true,
+        adapter: DriveSync.createJsonStorageAdapter({ key, initial: null }),
+        schema: { parse: (v) => v },
+        session: {
+          clientId: webId,
+          async token(scope, interactive, expected) {
+            sessionCalls.push({ scope, interactive, expected });
+            return {
+              accessToken: "volatile",
+              expiresAt: Date.now() + 3600000,
+              accountId,
+            };
+          },
+          async disconnect() {
+            sessionCalls.push("disconnect");
+          },
+        },
+      });
+      document.body.append(el);
+      return el;
+    };
+    widget = mountPersistent();
+    click("open");
+    click("connect");
+    await wait(() => !part("signedin").hidden && !part("sync").disabled);
+    click("change");
+    part("folderId").value = "shared";
+    click("readGrant");
+    await wait(
+      () => widget.engine.sharedAccess === "read" && !part("sync").disabled,
+    );
+    widget.remove();
+    const before = sessionCalls.length;
+    widget = mountPersistent();
+    await wait(
+      () => widget.engine.sharedAccess === "read" && !part("sync").disabled,
+    );
+    const last = sessionCalls.at(-1);
+    check(
+      sessionCalls.length === before + 1 &&
+        last.expected === "member" &&
+        !last.interactive &&
+        last.scope.endsWith("drive.readonly") &&
+        widget.engine.selectedFolderId === "shared" &&
+        part("backup").disabled,
+      "persistent widget restores only the saved read grant without a popup",
+    );
+    click("disconnect");
+    await wait(
+      () => sessionCalls.at(-1) === "disconnect" && !part("connect").disabled,
+    );
+    widget.remove();
+    widget = mountPersistent();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    check(
+      !widget.engine.isAuthenticated() && sessionCalls.at(-1) === "disconnect",
+      "disconnect prevents automatic reconnect",
+    );
+    click("forget");
     records.clear();
     let note = "test",
       restored;

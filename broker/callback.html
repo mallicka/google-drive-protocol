@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Drive connection</title>
+<p>Return to your app to finish connecting Google Drive.</p>
+<script>
+  const params = new URLSearchParams(location.search);
+  history.replaceState(null, "", location.pathname);
+  const state = params.get("state");
+  if (/^[a-zA-Z0-9_-]{43}$/.test(state || "")) {
+    const channel = new BroadcastChannel("drive-sync-" + state);
+    channel.postMessage({ state, code: params.get("code"), error: params.has("error") });
+    channel.close();
+    window.close();
+  }
+</script>
+

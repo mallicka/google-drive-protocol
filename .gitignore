@@ -6,3 +6,8 @@ cdn/
 *.tgz
 .env*
 .DS_Store
+broker/.env
+broker/*.sqlite*
+supabase/functions/.env*
+
+!broker/.env.example

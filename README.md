@@ -4,6 +4,15 @@ Save a local-first browser app to the user's Google Drive. A ZIP stores the appl
 
 **[Single HTML example](examples/index.html)** · [React example](examples/react.tsx) · [Wire format](PROTOCOL.md) · [Coding skill](SKILL.md) · [MIT license](LICENSE)
 
+## Persistent sign-in (optional)
+
+[Setup and examples](OAUTH-BACKEND.md) cover both options. Keep the standard browser flow for a static site without a backend.
+
+- **Self-hosted** — run the included Node and SQLite server behind your site and add `broker-url="/drive-auth"` to the widget.
+- **Supabase** — install the migration and Edge Function, then use the companion Supabase JS bundle. Supply an existing signed-in client for cross-device use or enable anonymous sign-in for a single browser. The browser needs the project ref, a publishable key and the Google Web client ID.
+
+Both options keep Google refresh tokens encrypted on the server. Files move directly between the browser and Drive. The widget resumes the saved account and permission level on reload. Only an enabled schedule syncs automatically.
+
 ## Try it
 
 Run `npm ci` and `npm run demo` with Node 22.9 or newer. Open [the local build](http://localhost:5173/), [the pinned CDN demo](http://localhost:5173/cdn) or [the React demo](http://localhost:5173/react). The same example file works independently on any authorized HTTP localhost or HTTPS origin.
@@ -34,7 +43,18 @@ Set `picker-api-key` on a standalone element or supply `pickerApiKey` to `create
 
 If Drive returns 404, confirm the exact connected account can open the folder in Drive. Pick it using **Shared with me**. Google can still limit access to the manifest or individual backup files. For deployments that need it, enable the optional consent buttons with `allowSharedDriveAccess: true` or the `allow-shared-drive-access` attribute. The SDK defaults this setting to off. A user must choose a separate Google prompt for Drive-wide reading (`drive.readonly`) or full read/write/delete access (`drive`). These are [restricted scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). Review verification requirements and Workspace policies before deployment. The owner must still grant Drive sharing rights.
 
-The SDK checks that the second grant belongs to the same account, uses it for the selected library, and discards the extra token on disconnect or successful destination change. The Google grant itself can persist. Reconnect and request access again after expiry. External token providers manage their own grants.
+The SDK checks that the second grant belongs to the same account and uses it for the selected library. The widget saves the linked folder ID, name, Google permission ID when available and the selected permission level in browser storage. **Disconnect** clears memory and, with persistent OAuth, removes the server connection. **Reconnect and sync** requests the saved scope, checks the account and current sharing permissions, then immediately checks for changes. Google may prompt again. Conflicting changes require review. **Forget saved connection** removes this browser's destination preference. Switching to My Drive also clears that selection. External token providers manage their own grants.
+
+Upgrading from 0.4.0 preserves the folder ID. Re-select an expanded permission once to save it. Google's browser flow provides no refresh token. For silent reconnect and automatic token renewal, use the [self-hosted broker or Supabase integration](OAUTH-BACKEND.md).
+
+### Recover a damaged backup
+
+**Refresh** checks retained ZIPs and referenced media against the current folder contents. An unavailable file can be missing, moved, trashed or inaccessible to the app. The widget marks affected versions and keeps working versions available. Refresh never rewrites history.
+
+- If the latest version is unavailable, automatic sync pauses. Restore the original files in Drive Trash and refresh, or restore a working revision. An editor can choose **New backup** after checking the local library. This creates a new revision after rechecking the same missing head.
+- If the linked folder or its manifest disappears, restore it in Drive or ask the owner to check sharing. The app keeps local data and does not redirect a failed sync to another folder.
+- If an established personal folder disappears, you can explicitly create a new one from local data. This starts separate history. Previous sharing settings do not carry over.
+- A viewer can restore accessible versions. Only a user with both an appropriate OAuth grant and write permission on the folder and manifest can publish.
 
 ### Scheduled sync
 
@@ -53,8 +73,8 @@ On 2026-12-13, live Drive checks verified both current and historical restores o
 For a page that already saves JSON under `notes.v1`, add the script and one element. Change the app name and key to match your app. The button opens a dialog with connection settings, sync, backup, conflicts and a version history. Restores ask for confirmation.
 
 ```html
-<script src="https://drive-sync-protocol.vercel.app/v0.4.0/drive-sync.min.js"
-  integrity="sha384-KPxb0WSXfreLcmaNyQTazTi1m3Mk7WDnQqUXA9iRM3kEEIR4W/EKmwf2PNxpznfi"
+<script src="https://drive-sync-protocol.vercel.app/v0.6.0/drive-sync.min.js"
+  integrity="sha384-mwkVjXpuHjtVwBp8MZcdm7903nRAvfp395lHn+K4YA6Znd6X97v1CiKgpy8qq3dJ"
   crossorigin="anonymous"></script>
 <drive-sync app-name="MyNotes" storage-key="notes.v1"></drive-sync>
 ```
@@ -133,7 +153,7 @@ This minimal example stops on conflicts. The [full standalone page](examples/ind
 
 ## TypeScript package
 
-The npm package is built locally. Run `npm pack`, then install the resulting file in your app with `npm install /path/to/drive-sync-protocol-0.4.0.tgz`. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
+The npm package is built locally. Run `npm pack`, then install the resulting file in your app with `npm install /path/to/drive-sync-protocol-0.6.0.tgz`. The ESM distribution includes type declarations. The following example uses an app-installed copy of Zod 4. Any compatible synchronous `parse` method works.
 
 ```ts
 import { createDriveSync, createIndexedDBOpfsAdapter } from 'drive-sync-protocol'
@@ -187,19 +207,22 @@ The OPFS adapter transfers fresh buffers to workers. Custom adapters should keep
 | `setClientId(id)` | Switch client while idle, clearing the OAuth session and using separate sync metadata |
 | `isAuthenticated()` | Check the current session |
 | `subscribe(listener)` | Observe status including hashing, uploading and downloading. Returns an unsubscribe function |
-| `connect()` | Start authorization from a user action |
+| `connect()` | Start authorization from a user action. Use `connect(false)` to resume a persistent session without a popup. |
 | `sync()` | Compare against the last successful local and remote hashes, then upload, restore, skip or ask for conflict resolution |
 | `selectFolder(linkOrId?)` | Validate a linked AppSync folder and load its history. Omit the argument for My Drive. A host-provided `folderId` locks the destination. |
+| `reconnectFolder(id, access, accountId)` | Request a previously selected read or write grant from a user gesture and validate the account. The widget then requests sync. |
+| `repairLatest(folderId, fileId)` | After user confirmation, back up local data only if the same unavailable revision still heads the folder. |
+| `replaceMissingPersonalFolder()` | After user confirmation, start new personal history if the known personal folder is still absent. |
 | `pickFolder(signal?)` | Open the configured Google Picker and return an ID or null. Pass the ID to selectFolder after selection. |
 | `authorizeFolder(linkOrId, "read" \| "write")` | Explicitly request expanded access from a user action. Requires the optional consent setting. |
 | `syncScheduled(folderId)` | Check a connected destination without invoking conflict callbacks. The widget handles scheduling. |
 | `watch(onError)` | Sync now and on focus or reconnect to the network. Call the returned stop function on teardown. |
 | `push()` | Back up local data, skipping identical snapshots and protecting a changed remote head |
 | `push(true)` | Explicitly publish local data over the current head as a new revision. Reserve for confirmed overrides. |
-| `fetchManifest()` | Find or create the folder and return manifest, folderId and manifestFileId |
+| `fetchManifest()` | Return folder information, the manifest, writeError when read-only and unavailable reasons indexed by snapshot ID. The first personal connection can create a folder. |
 | `downloadSnapshot(fileId?)` | Return a verified retained ZIP as a Blob without importing |
 | `pull(fileId?)` | Replace local data with the latest or a selected retained snapshot. Confirm first. |
-| `disconnect()` | Forget the in-memory token. Pass true to also request Google grant revocation. |
+| `await disconnect()` | Clear the local token and remove broker credentials. Pass true to also request Google grant revocation. |
 
 With no handler, conflicts throw `SyncConflictError` and leave both versions intact. Supply `onConflict({localRev, remoteManifest, downloadBoth})` to return `'abort'`, `'use-local'`, `'use-remote'` or `'download-both'`. The last choice requests two downloads and skips sync. Browsers may block multiple downloads. Use `await downloadBoth()` for two Blobs and custom save links. On a new device with different content, choose the desired copy explicitly. An old revision stays local until you choose to back it up.
 
